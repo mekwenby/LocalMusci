@@ -1,0 +1,20 @@
+.gradle/
+**/build/
+.kotlin/
+local.properties
+*.iml
+.idea/
+.signing/
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+
+# Local build, evidence and generated intermediate files
+artifacts/
+design-references/
+artwork/
+music/output/
+music/tmp/
+*.apk
+*.aab

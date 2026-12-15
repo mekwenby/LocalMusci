@@ -1,0 +1,59 @@
+{
+  "purpose": "Original test-only audio; never packaged in production APK",
+  "songs": [
+    {
+      "file": "晚风.mp3",
+      "title": "晚风",
+      "artist": "林屿",
+      "album": "城市夜航",
+      "duration_seconds": 40,
+      "original_test_tone_hz": 392,
+      "sha256": "23c02db718e308af9cd4ba9443c69d679843a08c2c2b9948480e411c007acbb2"
+    },
+    {
+      "file": "微光.flac",
+      "title": "微光",
+      "artist": "林屿",
+      "album": "城市夜航",
+      "duration_seconds": 40,
+      "original_test_tone_hz": 440,
+      "sha256": "a952b6d586910d65935a05cbdc9821b64757027ab1b573ec860feef6f005e694"
+    },
+    {
+      "file": "沿途.m4a",
+      "title": "沿途",
+      "artist": "许禾",
+      "album": "远行",
+      "duration_seconds": 40,
+      "original_test_tone_hz": 330,
+      "sha256": "66b1a604860302f7d78046a550187e2602a65a633c9198249c2952ca918f4d58"
+    },
+    {
+      "file": "雨后.ogg",
+      "title": "雨后",
+      "artist": "许禾",
+      "album": "远行",
+      "duration_seconds": 40,
+      "original_test_tone_hz": 294,
+      "sha256": "a3a3dbaca036da93acf6648cc12aac13ccb13f59cab8108979d89e09374cd2af"
+    },
+    {
+      "file": "慢慢.wav",
+      "title": "慢慢",
+      "artist": "陈暮",
+      "album": "日常",
+      "duration_seconds": 40,
+      "original_test_tone_hz": 262,
+      "sha256": "1094fc08264a68749c0a09035603e7200110c039fb12adfaf0289335d4b76c79"
+    },
+    {
+      "file": "夜航.aac",
+      "title": "夜航",
+      "artist": "林屿",
+      "album": "城市夜航",
+      "duration_seconds": 40,
+      "original_test_tone_hz": 349,
+      "sha256": "9760e4391dda36c284512f900c40d7f12176ba73d7a9a5baa8af218dc94d58f4"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+LocalMusic
+Copyright 2026 LocalMusic contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components used at runtime:
+- AndroidX Media3 (ExoPlayer, MediaSession): Copyright The Android Open Source Project,
+  licensed under the Apache License, Version 2.0.
+- AndroidX / Jetpack libraries: licensed under the Apache License, Version 2.0.
+- Bundled lyric fonts in music/src/main/assets/lyric-fonts/ are distributed under
+  their respective licenses, reproduced alongside the font files:
+  Source Han Sans / Source Han Serif (SIL Open Font License 1.1),
+  LXGW WenKai (SIL Open Font License 1.1), Huninn (SIL Open Font License 1.1).
+
+Vehicle integration notes in music/FLYME-AUTO.md and music/research/ document
+interoperability research only. This repository contains no third-party APK,
+decompiled source, SDK binary, credential, or signing key from other applications.
+
+This project is not affiliated with or endorsed by Apple, NetEase, Geely, ECARX,
+or Meizu/Flyme.

@@ -1,0 +1,150 @@
+package com.mek.carmusic
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sin
+
+/** Angled seams on the city dashboard. The same outline is reused at each size. */
+internal class CutPanel(private val fill: Int, private val rim: Int) : Drawable() {
+    private val shape = Path()
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onBoundsChange(bounds: android.graphics.Rect) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        val cut = min(w, h) * .19f
+        shape.rewind()
+        shape.moveTo(cut, 0f)
+        shape.lineTo(w, 0f)
+        shape.lineTo(w, h - cut)
+        shape.lineTo(w - cut, h)
+        shape.lineTo(0f, h)
+        shape.lineTo(0f, cut)
+        shape.close()
+        shape.offset(bounds.left.toFloat(), bounds.top.toFloat())
+        ink.strokeWidth = (h * .018f).coerceAtLeast(1f)
+    }
+    override fun draw(canvas: Canvas) {
+        ink.style = Paint.Style.FILL
+        ink.color = fill
+        canvas.drawPath(shape, ink)
+        ink.style = Paint.Style.STROKE
+        ink.color = rim
+        canvas.drawPath(shape, ink)
+    }
+    override fun setAlpha(alpha: Int) { ink.alpha = alpha }
+    override fun setColorFilter(filter: ColorFilter?) { ink.colorFilter = filter }
+    @Deprecated("Android drawable opacity") override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+internal fun MusicTheme.instrumentButton(primary: Boolean, tool: Boolean, accent: Int, unit: Float): Drawable {
+    fun face(pressed: Boolean): Drawable {
+        val color = if (primary) accent else when (this) {
+            MusicTheme.CITY -> 0xee161723.toInt()
+            MusicTheme.ORBITAL -> if (tool) 0xff171a1e.toInt() else 0xff2c3136.toInt()
+            else -> blend(panel, accent, .045f)
+        }
+        val c = if (pressed) blend(color, Color.BLACK, .23f) else color
+        val rim = if (primary) blend(c, Color.WHITE, .32f) else blend(c, text, .16f)
+        if (this == MusicTheme.CITY) return CutPanel(c, rim)
+        return GradientDrawable().apply {
+            if (this@instrumentButton == MusicTheme.ORBITAL) {
+                cornerRadius = unit * if (tool) 8f else 10f
+                orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                val top = blend(c, Color.WHITE, if (primary) .12f else .045f)
+                val base = blend(c, Color.BLACK, if (tool || pressed) .12f else .35f)
+                colors = if (pressed) intArrayOf(base, c) else intArrayOf(top, c, c, base)
+            } else {
+                if (tool) cornerRadius = unit * 32 else shape = GradientDrawable.OVAL
+                setColor(c)
+            }
+            setStroke(unit.toInt().coerceAtLeast(1), rim)
+        }
+    }
+    return StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), face(true))
+        addState(intArrayOf(), face(false))
+    }
+}
+
+internal class FutureSignal(context: Context, private val theme: MusicTheme,
+    private val color: Int, private val compact: Boolean = false) : View(context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val peaks = FloatArray(23) { .2f + .56f * abs(sin(it * .79f) * sin(it * .24f)) }
+    private var phase = 0f
+    private var pulse = 0f
+    fun sample(frame: SpectrumFrame) {
+        val values = frame.displayBands
+        if (!frame.hasSignal && pulse == 0f && !frame.playing) return
+        if (frame.hasSignal) {
+            for (i in peaks.indices) {
+                val index = i * values.size / peaks.size
+                peaks[i] = maxOf(values[index], values[minOf(index+1, values.lastIndex)])
+            }
+        }
+        phase = frame.animMs % 12000 / 12000f * 360
+        pulse = frame.audioPulse
+        invalidate()
+    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (theme == MusicTheme.CITY && !compact) {
+            p.shader = LinearGradient(0f, 0f, w.toFloat(), 0f, theme.secondary, color, Shader.TileMode.CLAMP)
+        }
+    }
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val s = minOf(w,h)
+        val mid = h / 2f
+        p.color = color
+        if (compact) {
+            if (theme == MusicTheme.CITY) {
+                p.strokeWidth = s * .19f
+                repeat(3) {
+                    p.color = if (it == 2) theme.secondary else color
+                    val x = w * (.1f + it * .26f)
+                    c.drawLine(x, h*.84f, x + w*.26f, h*.16f, p)
+                }
+            } else {
+                val count = if (theme == MusicTheme.ORBITAL) 5 else 4
+                repeat(count) { i ->
+                    val tall = h * (.47f - .31f * abs(i - 2) / 2f)
+                    val x = (i+.5f)*w/count
+                    c.drawRoundRect(x - w*.056f, mid-tall, x + w*.056f, mid+tall, s*.055f, s*.055f, p)
+                }
+            }
+        } else if (theme == MusicTheme.TRAILS) {
+            p.strokeWidth = s * .03f
+            p.strokeCap = Paint.Cap.ROUND
+            p.style = Paint.Style.STROKE
+            for (i in 0..2) {
+                p.color = blend(color, theme.secondary, i*.42f)
+                val r = s * (.25f + .096f*i + .02f*pulse)
+                c.drawArc(w*.5f-r,mid-r,w*.5f+r,mid+r, 204f - i*40f + phase*(if (i==1) -1f else 1f),
+                    210f + i*20f + pulse*23f, false,p)
+            }
+            p.style = Paint.Style.FILL
+            p.color = color
+            c.drawCircle(w*.5f,mid,s*.044f,p)
+        } else {
+            val step = w / peaks.size
+            for (i in peaks.indices) {
+                val hh = mid * (.09f + peaks[i]*.92f).coerceAtMost(1f)
+                val x = step * (i+.5f)
+                c.drawRoundRect(x-step*.28f, mid-hh, x+step*.28f, mid+hh, step*.22f,step*.22f,p)
+            }
+        }
+    }
+}

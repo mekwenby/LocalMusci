@@ -1,0 +1,47 @@
+package com.mek.carmusic
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+/** File identities live independently from directory grants and user playlists. */
+class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 3) {
+    override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, tree_uri TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+            path TEXT NOT NULL, removable INTEGER NOT NULL, status TEXT NOT NULL, available INTEGER NOT NULL DEFAULT 1,
+            progress INTEGER NOT NULL DEFAULT -1, detail TEXT NOT NULL DEFAULT '', scanned_at INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TABLE tracks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, identity TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+            artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL DEFAULT 0,
+            file_name TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', cover_path TEXT,
+            size INTEGER NOT NULL DEFAULT -1, modified INTEGER NOT NULL DEFAULT 0,
+            added_at INTEGER NOT NULL DEFAULT 0, play_count INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TABLE source_tracks (
+            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            uri TEXT NOT NULL, lyrics_uri TEXT, active INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(source_id, track_id))""")
+        db.execSQL("CREATE INDEX source_tracks_track ON source_tracks(track_id)")
+        db.execSQL("""CREATE TABLE playlists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TABLE playlist_tracks (
+            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, PRIMARY KEY(playlist_id, track_id))""")
+        db.execSQL("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execSQL("INSERT INTO playlists(name, favorite) VALUES('收藏', 1)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE sources ADD COLUMN available INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("UPDATE sources SET available = 0 WHERE status IN ('OFFLINE', 'PERMISSION_REQUIRED', 'SCANNING')")
+        }
+        if (oldVersion < 3) {
+            // Older libraries have no reliable import timestamp or playback history.
+            db.execSQL("ALTER TABLE tracks ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+}
