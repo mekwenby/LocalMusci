@@ -41,6 +41,11 @@ class MusicRepository(context: Context) {
     private val queueWriter = Executors.newSingleThreadExecutor()
     private val scans = ConcurrentHashMap<Long, ScanJob>()
     private val coverDir = File(app.filesDir, "covers").apply { mkdirs() }
+    private val lyricsDir = File(app.filesDir, "lyrics").apply { mkdirs() }
+    private val remotePrefs = app.getSharedPreferences(RemoteLibrary.TOKEN_PREFS, Context.MODE_PRIVATE)
+    private val remoteClient = RemoteIndexClient()
+    private data class RemoteAuthEntry(val indexUrl: String, val token: String)
+    @Volatile private var remoteAuthEntries: List<RemoteAuthEntry> = emptyList()
     private val audioMimeTypes = mapOf("mp3" to "audio/mpeg", "m4a" to "audio/mp4", "aac" to "audio/aac", "flac" to "audio/flac", "wav" to "audio/wav", "ogg" to "audio/ogg")
     @Volatile private var library: LibrarySnapshot = LibrarySnapshot()
     @Volatile private var tracksById: Map<Long, Track> = emptyMap()
@@ -119,6 +124,71 @@ class MusicRepository(context: Context) {
         return registerSource(uri, describeSource(uri), replacementSourceId)
     }
 
+    fun addRemoteSource(name: String, indexUrl: String, token: String?): Long {
+        val cleanName = checkedSourceName(name)
+        val normalized = RemoteLibrary.normalizeIndexUrl(indexUrl, allowLocalHttp = BuildConfig.DEBUG)
+        val cleanToken = RemoteLibrary.normalizeToken(token)
+        var existing = false
+        val id = synchronized(lock) {
+            val db = database.writableDatabase
+            val duplicate = db.rawQuery("SELECT id FROM sources WHERE tree_uri = ?", arrayOf(normalized)).use {
+                if (it.moveToFirst()) it.getLong(0) else null
+            }
+            if (duplicate != null) {
+                existing = true
+                db.update("sources", ContentValues().apply {
+                    put("name", cleanName); put("kind", SourceKind.REMOTE.name)
+                }, "id = ?", arrayOf(duplicate.toString()))
+                duplicate
+            } else {
+                db.insertOrThrow("sources", null, ContentValues().apply {
+                    put("tree_uri", normalized); put("name", cleanName); put("path", normalized)
+                    put("removable", 0); put("status", SourceStatus.READY.name); put("available", 0)
+                    put("progress", -1); put("detail", "准备刷新在线曲库"); put("scanned_at", 0)
+                    put("kind", SourceKind.REMOTE.name)
+                })
+            }
+        }
+        if (cleanToken != null) remotePrefs.edit().putString(RemoteLibrary.tokenKey(id), cleanToken).apply()
+        else if (!existing) remotePrefs.edit().remove(RemoteLibrary.tokenKey(id)).apply()
+        publish()
+        scanSource(id)
+        return id
+    }
+
+    fun updateRemoteSource(id: Long, name: String, token: String?) {
+        val cleanName = checkedSourceName(name)
+        val source = library.sources.find { it.id == id }
+        require(source != null && source.kind == SourceKind.REMOTE) { "在线音乐库不存在" }
+        synchronized(lock) {
+            database.writableDatabase.update("sources", ContentValues().apply { put("name", cleanName) }, "id = ?", arrayOf(id.toString()))
+        }
+        val cleanToken = RemoteLibrary.normalizeToken(token)
+        if (cleanToken != null) remotePrefs.edit().putString(RemoteLibrary.tokenKey(id), cleanToken).apply()
+        else remotePrefs.edit().remove(RemoteLibrary.tokenKey(id)).apply()
+        publish()
+        scanSource(id)
+    }
+
+    fun remoteAuthHeaders(url: String): Map<String, String> = RemoteLibrary.authHeaders(remoteTokenForUrl(url))
+
+    fun isRemoteUrl(url: String): Boolean {
+        val entries = remoteAuthEntries
+        return entries.any { RemoteLibrary.matchesRemoteBase(it.indexUrl, url) }
+    }
+
+    private fun remoteTokenForUrl(url: String): String? {
+        var best: RemoteAuthEntry? = null
+        for (entry in remoteAuthEntries) {
+            if (!RemoteLibrary.matchesRemoteBase(entry.indexUrl, url)) continue
+            if (best == null || entry.indexUrl.length > best.indexUrl.length) best = entry
+        }
+        return best?.token?.takeIf { it.isNotBlank() }
+    }
+
+    private fun remoteTokenForSource(id: Long): String? =
+        remotePrefs.getString(RemoteLibrary.tokenKey(id), null)?.takeIf { it.isNotBlank() }
+
     private fun registerSource(treeUri: Uri, info: Triple<String, String, Boolean>, replacementSourceId: Long?): Long {
         var oldUri: String? = null
         val id = synchronized(lock) {
@@ -151,10 +221,14 @@ class MusicRepository(context: Context) {
             val previous = scans[id]
             val next = ScanJob(previousStatus = previous?.verifiedStatus ?: previous?.previousStatus ?: source.status)
             scans.put(id, next)?.cancelled?.set(true)
-            updateSource(id, SourceStatus.SCANNING, -1, "正在查找音乐文件…", next)
+            updateSource(id, SourceStatus.SCANNING, -1,
+                if (source.kind == SourceKind.REMOTE) "正在刷新在线曲库…" else "正在查找音乐文件…", next)
             next
         }
-        io.execute { runScan(id, Uri.parse(source.treeUri), job) }
+        io.execute {
+            if (source.kind == SourceKind.REMOTE) runRemoteScan(id, source.treeUri, job)
+            else runScan(id, Uri.parse(source.treeUri), job)
+        }
     }
 
     fun scanAll() { library.sources.forEach { scanSource(it.id) } }
@@ -170,12 +244,17 @@ class MusicRepository(context: Context) {
 
     fun removeSource(id: Long) {
         scans.remove(id)?.cancelled?.set(true)
+        var remote = false
         val uri = synchronized(lock) {
-            val value = sourceUriLocked(id)
+            val row = database.readableDatabase.rawQuery("SELECT tree_uri, kind FROM sources WHERE id = ?", arrayOf(id.toString())).use {
+                if (it.moveToFirst()) it.getString(0) to it.getString(1) else null
+            }
+            remote = row?.second == SourceKind.REMOTE.name
             database.writableDatabase.delete("sources", "id = ?", arrayOf(id.toString()))
-            value
+            row?.first
         }
-        uri?.let { releaseGrantIfUnused(Uri.parse(it)) }
+        if (remote) remotePrefs.edit().remove(RemoteLibrary.tokenKey(id)).apply()
+        else uri?.let { releaseGrantIfUnused(Uri.parse(it)) }
         publish()
     }
 
@@ -183,6 +262,7 @@ class MusicRepository(context: Context) {
         val sources = library.sources
         io.execute {
             sources.forEach { source ->
+                if (source.kind == SourceKind.REMOTE) return@forEach
                 if (scans.containsKey(source.id)) return@forEach
                 val tree = Uri.parse(source.treeUri)
                 val status = availability(tree)
@@ -324,6 +404,7 @@ class MusicRepository(context: Context) {
     /** Call from an IO thread. Same-directory LRC has precedence, including plain text. */
     fun loadLyrics(track: Track): Lyrics {
         if (!track.available) return Lyrics()
+        if (RemoteLibrary.isRemoteTrack(track)) return loadRemoteLyrics(track)
         if (track.lyricsUri != null) try {
             resolver.openInputStream(Uri.parse(track.lyricsUri))?.use { stream ->
                 val output = ByteArrayOutputStream()
@@ -361,6 +442,264 @@ class MusicRepository(context: Context) {
                 }
             } ?: Lyrics()
         } catch (_: Exception) { Lyrics() }
+    }
+
+    private fun loadRemoteLyrics(track: Track): Lyrics {
+        val lyricsUrl = track.lyricsUri?.takeIf { it.isNotBlank() } ?: return Lyrics()
+        val cache = remoteLyricFile(track.identity)
+        if (cache.isFile && cache.length() in 1..RemoteLibrary.MAX_LYRICS_BYTES.toLong()) {
+            try {
+                val parsed = LyricsReader.parse(cache.readBytes())
+                if (parsed.synced || parsed.plainText.isNotBlank()) {
+                    cache.setLastModified(System.currentTimeMillis())
+                    return parsed
+                }
+            } catch (_: Exception) { /* Refetch a broken cache entry. */ }
+            cache.delete()
+        }
+        val result = remoteClient.fetchResource(lyricsUrl, remoteTokenForUrl(lyricsUrl),
+            RemoteLibrary.MAX_LYRICS_BYTES, allowLocalHttp = BuildConfig.DEBUG)
+        if (result !is RemoteFetchResult.Success) return Lyrics()
+        return try {
+            val parsed = LyricsReader.parse(result.data)
+            if (parsed.synced || parsed.plainText.isNotBlank()) {
+                writeBytesAtomic(cache, result.data)
+                enforceRemoteMetaCacheLimit()
+                parsed
+            } else Lyrics()
+        } catch (_: Exception) { Lyrics() }
+    }
+
+    private fun remoteLyricFile(identity: String): File =
+        File(lyricsDir, RemoteLibrary.sha256Hex(identity) + ".lrc")
+
+    private fun writeBytesAtomic(target: File, data: ByteArray) {
+        val temp = File(target.parentFile, "${target.name}-${Thread.currentThread().id}.tmp")
+        try {
+            temp.writeBytes(data)
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    private fun runRemoteScan(id: Long, indexUrl: String, job: ScanJob) {
+        try {
+            ensureCurrent(id, job)
+            val meta = synchronized(lock) {
+                database.readableDatabase.rawQuery("SELECT etag, last_modified FROM sources WHERE id = ?", arrayOf(id.toString())).use { c ->
+                    if (c.moveToFirst()) (if (c.isNull(0)) null else c.getString(0)) to (if (c.isNull(1)) null else c.getString(1))
+                    else null to null
+                }
+            }
+            val token = remoteTokenForSource(id)
+            val result = remoteClient.fetchIndex(indexUrl, token, meta.first, meta.second, allowLocalHttp = BuildConfig.DEBUG)
+            ensureCurrent(id, job)
+            when (result) {
+                is RemoteFetchResult.NotModified -> {
+                    synchronized(lock) {
+                        ensureCurrent(id, job)
+                        val count = database.readableDatabase.rawQuery(
+                            "SELECT COUNT(*) FROM source_tracks WHERE source_id = ? AND active = 1", arrayOf(id.toString())
+                        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        database.writableDatabase.update("sources", ContentValues().apply {
+                            put("status", SourceStatus.READY.name); put("available", 1); put("progress", -1)
+                            put("detail", "在线曲库已是最新 · $count 首")
+                            put("scanned_at", System.currentTimeMillis())
+                        }, "id = ?", arrayOf(id.toString()))
+                        scans.remove(id, job)
+                    }
+                    publish()
+                }
+                is RemoteFetchResult.AuthRequired ->
+                    failRemoteScan(id, job, SourceStatus.AUTH_REQUIRED, "在线库授权失效，请更新令牌")
+                is RemoteFetchResult.Failure -> {
+                    val status = if (result.kind == RemoteFailureKind.NETWORK || result.kind == RemoteFailureKind.SERVER) SourceStatus.OFFLINE else SourceStatus.ERROR
+                    failRemoteScan(id, job, status, "${result.message}；已有记录已保留")
+                }
+                is RemoteFetchResult.Success -> {
+                    val index = try {
+                        RemoteLibrary.parseIndex(result.data.toString(Charsets.UTF_8), indexUrl, BuildConfig.DEBUG)
+                    } catch (_: Exception) {
+                        failRemoteScan(id, job, SourceStatus.ERROR, "在线音乐库索引格式错误，已有记录已保留")
+                        return
+                    }
+                    applyRemoteIndex(id, index, indexUrl, token, result.etag, result.lastModified, job)
+                }
+            }
+        } catch (_: ScanCancelled) {
+            /* Explicit cancellation or a replacement scan owns the source state. */
+        } catch (_: Exception) {
+            if (!job.cancelled.get() && scans.remove(id, job)) {
+                updateSource(id, SourceStatus.OFFLINE, -1, "在线音乐库刷新失败，已有记录已保留", available = false)
+            }
+        }
+    }
+
+    private fun failRemoteScan(id: Long, job: ScanJob, status: SourceStatus, detail: String) {
+        if (job.cancelled.get() || !scans.remove(id, job)) return
+        updateSource(id, status, -1, detail, available = false)
+    }
+
+    private fun applyRemoteIndex(
+        id: Long,
+        index: RemoteIndex,
+        indexUrl: String,
+        token: String?,
+        etag: String?,
+        lastModified: String?,
+        job: ScanJob,
+    ) {
+        val seen = mutableSetOf<Long>()
+        val pendingCovers = mutableListOf<Triple<Long, String, String>>()
+        val staleLyrics = mutableListOf<File>()
+        synchronized(lock) {
+            ensureCurrent(id, job)
+            val db = database.writableDatabase
+            db.beginTransaction()
+            try {
+                for (item in index.tracks) {
+                    ensureCurrent(id, job)
+                    val identity = RemoteLibrary.trackIdentity(indexUrl, item.id)
+                    val existing = db.rawQuery("SELECT id, cover_path, modified FROM tracks WHERE identity = ?", arrayOf(identity)).use { c ->
+                        if (c.moveToFirst()) Triple(c.getLong(0), if (c.isNull(1)) null else c.getString(1), c.getLong(2)) else null
+                    }
+                    val values = ContentValues().apply {
+                        put("identity", identity); put("title", item.title); put("artist", item.artist); put("album", item.album)
+                        put("duration", item.durationMs); put("file_name", item.url.substringAfterLast('/')); put("mime", item.mime)
+                        put("size", item.size); put("modified", item.updatedAt)
+                    }
+                    val trackId: Long
+                    if (existing != null) {
+                        trackId = existing.first
+                        if (existing.third != item.updatedAt) staleLyrics.add(remoteLyricFile(identity))
+                        db.update("tracks", values, "id = ?", arrayOf(trackId.toString()))
+                    } else {
+                        values.put("added_at", System.currentTimeMillis())
+                        trackId = db.insertOrThrow("tracks", null, values)
+                    }
+                    db.insertWithOnConflict("source_tracks", null, ContentValues().apply {
+                        put("source_id", id); put("track_id", trackId); put("uri", item.url)
+                        put("lyrics_uri", item.lyricsUrl); put("active", 1)
+                    }, SQLiteDatabase.CONFLICT_REPLACE)
+                    seen.add(trackId)
+                    val hasCover = existing?.second?.let { File(it).isFile } == true
+                    if (item.coverUrl != null && (!hasCover || existing?.third != item.updatedAt)) {
+                        pendingCovers.add(Triple(trackId, identity, item.coverUrl))
+                    }
+                }
+                ensureCurrent(id, job)
+                db.execSQL("UPDATE source_tracks SET active = 0 WHERE source_id = ?", arrayOf(id))
+                seen.forEach { db.execSQL("UPDATE source_tracks SET active = 1 WHERE source_id = ? AND track_id = ?", arrayOf(id, it)) }
+                db.update("sources", ContentValues().apply {
+                    put("status", SourceStatus.READY.name); put("available", 1); put("progress", -1)
+                    put("detail", "刷新完成 · ${seen.size} 首")
+                    put("scanned_at", System.currentTimeMillis())
+                    put("etag", etag); put("last_modified", lastModified)
+                }, "id = ?", arrayOf(id.toString()))
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        staleLyrics.forEach { runCatching { it.delete() } }
+        publish()
+
+        val total = pendingCovers.size
+        var done = 0
+        for ((trackId, identity, coverUrl) in pendingCovers) {
+            ensureCurrent(id, job)
+            val path = downloadRemoteCover(coverUrl, identity, token)
+            if (path != null) {
+                synchronized(lock) {
+                    ensureCurrent(id, job)
+                    database.writableDatabase.update("tracks", ContentValues().apply { put("cover_path", path) },
+                        "id = ?", arrayOf(trackId.toString()))
+                }
+            }
+            done++
+            if (done % 16 == 0 || done == total) {
+                synchronized(lock) {
+                    ensureCurrent(id, job)
+                    database.writableDatabase.update("sources", ContentValues().apply {
+                        put("status", SourceStatus.SCANNING.name)
+                        put("progress", done * 100 / total.coerceAtLeast(1))
+                        put("detail", "下载封面 $done/$total")
+                    }, "id = ?", arrayOf(id.toString()))
+                }
+                publish()
+            }
+        }
+        if (total > 0) enforceRemoteMetaCacheLimit()
+        synchronized(lock) {
+            ensureCurrent(id, job)
+            database.writableDatabase.update("sources", ContentValues().apply {
+                put("status", SourceStatus.READY.name); put("available", 1); put("progress", -1)
+                put("detail", "刷新完成 · ${seen.size} 首")
+                put("scanned_at", System.currentTimeMillis())
+            }, "id = ?", arrayOf(id.toString()))
+            scans.remove(id, job)
+        }
+        publish()
+    }
+
+    private fun downloadRemoteCover(url: String, identity: String, token: String?): String? {
+        val result = remoteClient.fetchResource(url, token, RemoteLibrary.MAX_COVER_BYTES, allowLocalHttp = BuildConfig.DEBUG)
+        if (result !is RemoteFetchResult.Success) return null
+        return saveCover(result.data, identity)
+    }
+
+    private data class RemoteCacheEntry(val file: File, val trackId: Long, val cover: Boolean, val playlist: Boolean)
+
+    /** Keeps remote cover/LRC files within the shared 16 MB metadata-cache budget. */
+    private fun enforceRemoteMetaCacheLimit() {
+        val changedTracks = mutableSetOf<Long>()
+        synchronized(lock) {
+            val db = database.readableDatabase
+            val playlistIds = db.rawQuery("SELECT DISTINCT track_id FROM playlist_tracks", null).use { c ->
+                buildSet { while (c.moveToNext()) add(c.getLong(0)) }
+            }
+            val entries = mutableListOf<RemoteCacheEntry>()
+            db.rawQuery("SELECT id, identity, cover_path FROM tracks WHERE identity LIKE 'remote:%'", null).use { c ->
+                while (c.moveToNext()) {
+                    val trackId = c.getLong(0)
+                    val identity = c.getString(1)
+                    if (!c.isNull(2)) {
+                        val cover = runCatching { File(c.getString(2)).canonicalFile }.getOrNull()
+                        if (cover != null && cover.parentFile == coverDir.canonicalFile && cover.isFile) {
+                            entries.add(RemoteCacheEntry(cover, trackId, true, trackId in playlistIds))
+                        }
+                    }
+                    val lyric = remoteLyricFile(identity)
+                    if (lyric.isFile) entries.add(RemoteCacheEntry(lyric, trackId, false, false))
+                }
+            }
+            var total = entries.sumOf { it.file.length() }
+            if (total <= RemoteMediaCache.META_MAX_BYTES) return@synchronized
+            val candidates = entries.sortedWith(
+                compareBy<RemoteCacheEntry> { if (it.cover && it.playlist) 1 else 0 }.thenBy { it.file.lastModified() }
+            )
+            for (entry in candidates) {
+                if (total <= RemoteMediaCache.META_MAX_BYTES) break
+                val size = entry.file.length()
+                if (entry.file.delete()) {
+                    total -= size
+                    if (entry.cover) changedTracks.add(entry.trackId)
+                }
+            }
+            if (changedTracks.isNotEmpty()) {
+                val writable = database.writableDatabase
+                writable.beginTransaction()
+                try {
+                    changedTracks.forEach { trackId ->
+                        writable.update("tracks", ContentValues().apply { putNull("cover_path") }, "id = ?", arrayOf(trackId.toString()))
+                    }
+                    writable.setTransactionSuccessful()
+                } finally { writable.endTransaction() }
+            }
+        }
+        if (changedTracks.isNotEmpty()) publish()
     }
 
     private fun runScan(id: Long, tree: Uri, job: ScanJob) {
@@ -683,6 +1022,7 @@ class MusicRepository(context: Context) {
         return identity to alias
     }
     private fun checkedName(name: String): String = name.trim().also { require(it.isNotEmpty() && it.length <= 80) { "歌单名称需为 1–80 个字符" } }
+    private fun checkedSourceName(name: String): String = name.trim().also { require(it.isNotEmpty() && it.length <= 80) { "来源名称需为 1–80 个字符" } }
     private fun ensureCurrent(id: Long, job: ScanJob) { if (job.cancelled.get() || scans[id] !== job) throw ScanCancelled() }
     private fun sourceUriLocked(id: Long): String? = database.readableDatabase.rawQuery("SELECT tree_uri FROM sources WHERE id = ?", arrayOf(id.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
     private fun requireSourceLocked(id: Long) { if (sourceUriLocked(id) == null) throw ScanCancelled() }
@@ -694,7 +1034,7 @@ class MusicRepository(context: Context) {
             if (job != null) ensureCurrent(id, job)
             val knownAvailability = available ?: when (status) {
                 SourceStatus.READY, SourceStatus.ERROR -> true
-                SourceStatus.OFFLINE, SourceStatus.PERMISSION_REQUIRED -> false
+                SourceStatus.OFFLINE, SourceStatus.PERMISSION_REQUIRED, SourceStatus.AUTH_REQUIRED -> false
                 SourceStatus.SCANNING -> null
             }
             database.writableDatabase.update("sources", ContentValues().apply {
@@ -711,10 +1051,18 @@ class MusicRepository(context: Context) {
     private fun rebuildLocked() {
         val db = database.readableDatabase
         val sources = db.rawQuery("SELECT s.*, (SELECT COUNT(*) FROM source_tracks st WHERE st.source_id = s.id AND st.active = 1) AS song_count FROM sources s ORDER BY id", null).use { c ->
-            buildList { while (c.moveToNext()) add(MusicSource(c.getLong(c.getColumnIndexOrThrow("id")), c.getString(c.getColumnIndexOrThrow("tree_uri")),
-                c.getString(c.getColumnIndexOrThrow("name")), c.getString(c.getColumnIndexOrThrow("path")), c.getInt(c.getColumnIndexOrThrow("removable")) == 1,
-                SourceStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status"))), c.getInt(c.getColumnIndexOrThrow("song_count")), c.getInt(c.getColumnIndexOrThrow("progress")),
-                c.getString(c.getColumnIndexOrThrow("detail")), c.getLong(c.getColumnIndexOrThrow("scanned_at")), c.getInt(c.getColumnIndexOrThrow("available")) == 1)) }
+            buildList {
+                while (c.moveToNext()) {
+                    val kind = SourceKind.entries.firstOrNull { it.name == c.getString(c.getColumnIndexOrThrow("kind")) } ?: SourceKind.LOCAL
+                    add(MusicSource(c.getLong(c.getColumnIndexOrThrow("id")), c.getString(c.getColumnIndexOrThrow("tree_uri")),
+                        c.getString(c.getColumnIndexOrThrow("name")), c.getString(c.getColumnIndexOrThrow("path")), c.getInt(c.getColumnIndexOrThrow("removable")) == 1,
+                        SourceStatus.valueOf(c.getString(c.getColumnIndexOrThrow("status"))), c.getInt(c.getColumnIndexOrThrow("song_count")), c.getInt(c.getColumnIndexOrThrow("progress")),
+                        c.getString(c.getColumnIndexOrThrow("detail")), c.getLong(c.getColumnIndexOrThrow("scanned_at")), c.getInt(c.getColumnIndexOrThrow("available")) == 1, kind))
+                }
+            }
+        }
+        remoteAuthEntries = sources.filter { it.kind == SourceKind.REMOTE }.map { source ->
+            RemoteAuthEntry(source.treeUri, remotePrefs.getString(RemoteLibrary.tokenKey(source.id), null).orEmpty())
         }
         val allTracks = queryTracksLocked("1 = 1", emptyArray())
         val linked = db.rawQuery("SELECT DISTINCT track_id FROM source_tracks", null).use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
@@ -738,7 +1086,7 @@ class MusicRepository(context: Context) {
         library = LibrarySnapshot(sources, tracks, playlists)
     }
     private fun queryTracksLocked(where: String, args: Array<String>): List<Track> {
-        val sql = """SELECT t.*, st.uri, st.lyrics_uri, st.active, s.name AS source_name, s.path AS source_path, s.removable AS source_removable, s.available AS source_available
+        val sql = """SELECT t.*, st.uri, st.lyrics_uri, st.active, s.name AS source_name, s.path AS source_path, s.removable AS source_removable, s.available AS source_available, s.kind AS source_kind
             FROM tracks t LEFT JOIN source_tracks st ON st.track_id = t.id LEFT JOIN sources s ON s.id = st.source_id
             WHERE $where ORDER BY t.title COLLATE NOCASE, t.id,
             CASE WHEN st.active = 1 AND s.available = 1 THEN 0 ELSE 1 END, s.id"""
@@ -749,8 +1097,12 @@ class MusicRepository(context: Context) {
                 if (unique.containsKey(id)) continue
                 fun string(key: String): String? { val i = c.getColumnIndexOrThrow(key); return if (c.isNull(i)) null else c.getString(i) }
                 val sourceLabel = string("source_name")?.let { name ->
-                    val prefix = if (c.getInt(c.getColumnIndexOrThrow("source_removable")) == 1) "U盘"
-                    else if (string("source_path")?.startsWith("内置存储") == true) "内置" else "文件夹"
+                    val prefix = when {
+                        string("source_kind") == SourceKind.REMOTE.name -> "在线"
+                        c.getInt(c.getColumnIndexOrThrow("source_removable")) == 1 -> "U盘"
+                        string("source_path")?.startsWith("内置存储") == true -> "内置"
+                        else -> "文件夹"
+                    }
                     "$prefix · $name"
                 } ?: "来源已移除"
                 unique[id] = Track(id, string("identity")!!, string("title")!!, string("artist")!!, string("album")!!,

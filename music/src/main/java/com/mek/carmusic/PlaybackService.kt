@@ -15,6 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -29,6 +30,7 @@ import com.google.common.util.concurrent.ListenableFuture
 class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private val repository get() = (application as MusicApplication).repository
+    private val remoteCache get() = (application as MusicApplication).remoteMediaCache
     private lateinit var player: ExoPlayer
     private lateinit var artworkCache: MediaArtworkCache
     private var session: MediaSession? = null
@@ -65,7 +67,13 @@ class PlaybackService : MediaSessionService() {
         artworkCache = MediaArtworkCache(this)
         // A partial CPU wake lock keeps local/U盘 audio running with the display asleep.
         // ExoPlayer holds it only while playback is active; no Wi-Fi or screen wake lock is used.
+        val dataSourceFactory = RemotePlaybackDataSourceFactory(
+            this, remoteCache,
+            { url -> repository.isRemoteUrl(url) },
+            { url -> repository.remoteAuthHeaders(url) },
+        )
         player = ExoPlayer.Builder(this).setRenderersFactory(SpectrumRenderersFactory(this))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
             .setWakeMode(C.WAKE_MODE_LOCAL).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -255,8 +263,17 @@ class PlaybackService : MediaSessionService() {
         override fun onPlayerError(error: PlaybackException) {
             pause()
             val current = player.currentMediaItem?.mediaId?.toLongOrNull()?.let(repository::resolveTrack)
-            setError(if (current != null && !current.available) "音乐来源已断开，请连接后点击播放"
-                else when (error.errorCode) {
+            val remote = current != null && RemoteLibrary.isRemoteTrack(current)
+            setError(when {
+                current != null && !current.available -> "音乐来源已断开，请连接后点击播放"
+                remote -> when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "在线音乐库授权失效，请更新令牌"
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "在线音乐曲目不存在或已被移除"
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "在线音乐加载失败，请检查网络后重试"
+                    else -> "在线音乐加载失败，请检查网络、令牌或歌曲状态后重试"
+                }
+                else -> when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "音乐目录授权已失效，请重新授权"
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "音乐文件不可访问，请检查来源连接或重新扫描"
                     PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
@@ -264,7 +281,8 @@ class PlaybackService : MediaSessionService() {
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "这首歌曲无法解码，请检查文件是否损坏或格式是否支持"
                     else -> "播放失败，请检查音乐文件与来源连接后重试"
-                })
+                }
+            })
             repository.refreshSourceAvailability()
         }
 
@@ -422,8 +440,9 @@ class PlaybackService : MediaSessionService() {
         // Queue entries carry a public, read-only URI. refreshItem adds a small thumbnail only
         // to the current item so large queues do not inflate binder traffic or decoded bitmaps.
         MusicArtworkProvider.artworkUri(this, track)?.let(metadata::setArtworkUri)
-        return MediaItem.Builder().setMediaId(track.id.toString()).setUri(track.contentUri)
-            .setMediaMetadata(metadata.build()).build()
+        val builder = MediaItem.Builder().setMediaId(track.id.toString()).setUri(track.contentUri)
+        if (RemoteLibrary.isRemoteTrack(track) && track.mimeType.isNotBlank()) builder.setMimeType(track.mimeType)
+        return builder.setMediaMetadata(metadata.build()).build()
     }
 
     private fun refreshCurrentArtwork() {

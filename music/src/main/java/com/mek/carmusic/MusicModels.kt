@@ -1,6 +1,7 @@
 package com.mek.carmusic
 
-enum class SourceStatus { READY, SCANNING, OFFLINE, PERMISSION_REQUIRED, ERROR }
+enum class SourceKind { LOCAL, REMOTE }
+enum class SourceStatus { READY, SCANNING, OFFLINE, PERMISSION_REQUIRED, AUTH_REQUIRED, ERROR }
 enum class PlayMode { SEQUENTIAL, SHUFFLE, REPEAT_ONE }
 
 data class MusicSource(
@@ -14,7 +15,8 @@ data class MusicSource(
     val scanProgress: Int = -1,
     val detail: String = "",
     val scannedAt: Long = 0L,
-    val available: Boolean = status != SourceStatus.OFFLINE && status != SourceStatus.PERMISSION_REQUIRED,
+    val available: Boolean = status != SourceStatus.OFFLINE && status != SourceStatus.PERMISSION_REQUIRED && status != SourceStatus.AUTH_REQUIRED,
+    val kind: SourceKind = SourceKind.LOCAL,
 )
 
 data class Track(

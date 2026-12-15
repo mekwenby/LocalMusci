@@ -45,6 +45,23 @@ GitHub Actions 不保存 `.signing/` 文件，而是在发布 workflow 中提供
 4. `.github/workflows/release.yml` 校验 tag 与 `versionName` 一致，构建、测试、签名并发布 GitHub Release，资产包含 `LocalMusic-<version>-release.apk`、同名 `.sha256` 和 `release-delivery.json`。
 5. 更新检查通过 `UPDATE_REPO`（`music/build.gradle.kts` 中的 `buildConfigField`，默认值必须替换为实际的 `owner/repo`，也可用 `-PupdateRepo=owner/repo` 覆盖）访问 `https://api.github.com/repos/<repo>/releases/latest`。
 
+## 在线音乐库交付
+
+在线音乐库使用 nginx 静态交付，`Library/` 为原始音频目录（不入库），`dist/` 为生成目录（不入库）：
+
+```powershell
+# 增量生成 dist：index.json、audio/、covers/、lyrics/ 与隐藏的 .manifest.json
+node scripts/build-remote-dist.mjs [--library Library] [--out dist] [--name LocalMusic] [--force]
+
+# 按 manifest 增量同步到远端（默认 root@g.030399.xyz:65432，密钥 ~/.ssh/LotusSSL，远端 /root/Mek/LocalMusic/dist）
+node scripts/sync-remote-dist.mjs [--dry-run] [--dist dist] [--remote /root/Mek/LocalMusic/dist]
+```
+
+- 生成脚本需要 Node.js 与 FFmpeg（`ffprobe`、`ffmpeg`），ID 由相对路径 SHA-256 稳定派生；未变化的音频/封面/歌词不会重新生成，已删除的曲目会清理对应文件。
+- 同步脚本通过 `tar` 流经 `ssh` 上传变化文件，先上传资源后上传 `index.json`，删除旧文件，最后更新 `.manifest.json`；`--dry-run` 只显示变更。
+- 线上地址为 `https://astr.030399.xyz:9445/index.json`（nginx 使用 `astr.crt`/`astr.key`、9445 SSL 与 HTTP/2）。nginx 配置与 Bearer 令牌只存在于服务器，不提交到仓库；本地草稿在 `.cache/`（已忽略）。
+- 修改 `Library/` 后重新运行生成脚本和同步脚本即可；`dist/` 生成或同步失败时不应删除服务器上已有文件。
+
 ## 设备测试
 
 `scripts/start-music-emulator.ps1` 与 `scripts/verify-music-device.ps1` 用于专用 QA 模拟器（默认 `emulator-5584`，API 36，1440×1920）。`verify-music-device.ps1` 会构建并安装 debug 与 androidTest APK，运行 instrumentation 测试并导出截图；它会清空测试模拟器中本应用的目录、歌单和播放状态，切勿在保留真实数据的设备上运行。
@@ -53,7 +70,7 @@ GitHub Actions 不保存 `.signing/` 文件，而是在发布 workflow 中提供
 
 ## 项目约定
 
-- 播放与音乐库保持离线：网络访问仅用于 GitHub Releases 更新检查与安装包下载；不添加遥测、统计或其它网络端点。
+- 默认本地播放与音乐库保持离线：可选的在线音乐库仅在用户手动刷新、测试连接或播放时访问用户配置的 HTTPS 服务器；GitHub Releases 更新检查与安装包下载独立保留；不添加遥测、统计或其它网络端点。在线令牌只保存在应用私有 SharedPreferences（或服务器 nginx 配置）中，不得写入数据库、日志、诊断信息、索引地址或源码。
 - 不修改、移动或删除来源目录中的音乐文件；应用只拥有索引数据库和私有缓存。
 - ExoPlayer 只能由 `PlaybackService` 独占，播放变更通过 `PlaybackClient`/`PlaybackProtocol` 进入。
 - 队列、进程死亡或重启后的恢复必须保持暂停；存储重新挂载不得自动续播。

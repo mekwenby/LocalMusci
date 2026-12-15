@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.text.TextUtils
 import android.view.Gravity
@@ -911,12 +912,16 @@ class MainActivity : Activity() {
         val body = contentPage(); pageHost.addView(body)
         body.addView(titleRow("音乐来源", iconButton("settings", "设置与主题", 51) { settingsDialog() }))
         val usable = library.sources.count { it.available }
-        body.addView(text("$usable 个可用目录 · ${library.tracks.count { it.available }} 首可用歌曲", 15f, theme.muted).apply { setPadding(0, dp(9), 0, dp(16)) })
+        body.addView(text("$usable 个可用来源 · ${library.tracks.count { it.available }} 首可用歌曲", 15f, theme.muted).apply { setPadding(0, dp(9), 0, dp(16)) })
         val actions = horizontal()
         actions.addView(button("添加目录", true, "plus") { chooseDirectory() }, LinearLayout.LayoutParams(0, dp(48), 1f))
         actions.addView(button("全部扫描", false, "refresh") { runOperation { repository.scanAll() } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(10) })
         body.addView(actions); body.addView(space(16))
-        body.addView(button("浏览本机 / U盘", false, "folder") { openLocalDirectory() }, LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(14) })
+        val moreActions = horizontal()
+        moreActions.addView(button("浏览本机 / U盘", false, "folder") { openLocalDirectory() }, LinearLayout.LayoutParams(0, dp(46), 1f))
+        moreActions.addView(button("添加在线音乐库", false, "cloud") { showRemoteSourceDialog(null) }
+            .apply { tag = "source_add_online"; contentDescription = "添加在线音乐库" }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(10) })
+        body.addView(moreActions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
         if (library.sources.isEmpty()) {
             body.addView(emptyPanel("从你的音乐开始", "选择一个或多个音乐文件夹\n支持内置存储和外置 U盘\n\n请选择具体文件夹，例如 Music"), LinearLayout.LayoutParams(-1, 0, 1f))
             return
@@ -932,7 +937,165 @@ class MainActivity : Activity() {
         body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         restoreScroll(list, 2)
     }
-    private fun sourceCard(source: MusicSource): View = vertical().apply {
+    private fun sourceCard(source: MusicSource): View =
+        if (source.kind == SourceKind.REMOTE) remoteSourceCard(source) else localSourceCard(source)
+
+    private fun remoteSourceCard(source: MusicSource): View = vertical().apply {
+        background = card(); setPadding(dp(13), dp(14), dp(13), dp(13))
+        contentDescription = "来源：${source.name}，${source.path}"; tag = "online_source_${source.id}"
+        val header = horizontal()
+        header.addView(IconView(this@MainActivity, "cloud", theme.muted).apply { background = theme.control(dp(11).toFloat()) }, LinearLayout.LayoutParams(dp(55), dp(55)))
+        val names = vertical().apply {
+            setPadding(dp(13), 0, dp(5), 0)
+            addView(text(source.name, 21f, bold = true).apply {
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                contentDescription = "在线音乐库名称：${source.name}"; tag = "online_source_name_${source.id}"
+            })
+            addView(text(source.path, 13f, theme.muted).apply {
+                maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE; setPadding(0, dp(6), 0, 0)
+                contentDescription = "在线音乐库地址：${source.path}"; tag = "online_source_url_${source.id}"
+            })
+        }
+        header.addView(names, LinearLayout.LayoutParams(0, -2, 1f)); addView(header)
+        addView(space(13))
+        val statusText = when (source.status) {
+            SourceStatus.READY -> "已连接"
+            SourceStatus.SCANNING -> "正在刷新${if (source.scanProgress >= 0) " ${source.scanProgress}%" else ""}"
+            SourceStatus.OFFLINE -> "无法访问"
+            SourceStatus.PERMISSION_REQUIRED, SourceStatus.AUTH_REQUIRED -> "授权失效"
+            SourceStatus.ERROR -> "刷新失败"
+        }
+        val statusColor = if (source.status == SourceStatus.READY || source.status == SourceStatus.SCANNING) theme.accent else theme.muted
+        val counts = horizontal().apply {
+            addView(text("${source.songCount} 首歌曲", 14f, theme.muted), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(statusText, 14f, statusColor, true).apply {
+                tag = "online_source_status_${source.id}"; contentDescription = "状态：$statusText"
+            })
+        }
+        addView(counts)
+        if (source.status == SourceStatus.SCANNING) {
+            addView(ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = source.scanProgress < 0; max = 100; progress = source.scanProgress.coerceAtLeast(0)
+                progressTintList = ColorStateList.valueOf(theme.accent); indeterminateTintList = ColorStateList.valueOf(theme.accent); progressBackgroundTintList = ColorStateList.valueOf(theme.outline)
+            }, LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(10) })
+        }
+        val detail = when (source.status) {
+            SourceStatus.AUTH_REQUIRED -> "授权失效，请更新令牌"
+            SourceStatus.OFFLINE -> "无法连接在线音乐库，已有记录已保留"
+            SourceStatus.ERROR -> source.detail.ifBlank { "刷新失败，已有记录已保留" }
+            else -> source.detail
+        }
+        if (detail.isNotBlank() && !(source.status == SourceStatus.READY && detail.startsWith("刷新完成"))) {
+            addView(text(detail, 12f, theme.muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(8), 0, 0) })
+        }
+        addView(space(12))
+        val actions = horizontal()
+        actions.addView(button(when (source.status) { SourceStatus.SCANNING -> "取消刷新"; else -> "刷新列表" }, false,
+            if (source.status == SourceStatus.SCANNING) "close" else "refresh") {
+            when (source.status) {
+                SourceStatus.SCANNING -> runOperation { repository.cancelScan(source.id) }
+                else -> runOperation { repository.scanSource(source.id) }
+            }
+        }.apply { tag = "online_source_refresh_${source.id}" }, LinearLayout.LayoutParams(0, dp(43), 1f))
+        actions.addView(button("编辑令牌", false, "settings") { showRemoteSourceDialog(source) }
+            .apply { tag = "online_source_edit_${source.id}" }, LinearLayout.LayoutParams(0, dp(43), 1f).apply { leftMargin = dp(8) })
+        actions.addView(button("移除", false, "delete") {
+            confirm("移除这个来源？", "${source.name}\n${source.path}\n\n只移除本应用中的关联，不会删除服务器上的文件。其他来源仍可访问的歌曲会保留。") {
+                runOperation { repository.removeSource(source.id) }
+            }
+        }.apply { tag = "online_source_remove_${source.id}" }, LinearLayout.LayoutParams(0, dp(43), 1f).apply { leftMargin = dp(8) })
+        addView(actions)
+    }
+
+    private fun showRemoteSourceDialog(existing: MusicSource?) {
+        val nameInput = EditText(this).apply {
+            setText(existing?.name.orEmpty()); hint = "例如：我的在线音乐库"; textSize = 19f * scale
+            setTextColor(theme.text); setHintTextColor(theme.muted); setSingleLine(true)
+            setPadding(dp(15), dp(12), dp(15), dp(12)); backgroundTintList = ColorStateList.valueOf(theme.accent)
+            tag = "online_source_name_input"
+        }
+        val urlInput = EditText(this).apply {
+            if (existing != null) { setText(existing.treeUri); isEnabled = false; alpha = .75f }
+            else hint = "https://example.com/music/index.json"
+            textSize = 17f * scale; setTextColor(theme.text); setHintTextColor(theme.muted); setSingleLine(true)
+            setPadding(dp(15), dp(12), dp(15), dp(12)); backgroundTintList = ColorStateList.valueOf(theme.accent)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            tag = "online_source_url_input"
+        }
+        val tokenInput = EditText(this).apply {
+            val currentToken = existing?.let { getSharedPreferences(RemoteLibrary.TOKEN_PREFS, MODE_PRIVATE).getString(RemoteLibrary.tokenKey(it.id), null) }.orEmpty()
+            setText(currentToken); hint = "Bearer 令牌（可留空）"; textSize = 17f * scale
+            setTextColor(theme.text); setHintTextColor(theme.muted); setSingleLine(true)
+            setPadding(dp(15), dp(12), dp(15), dp(12)); backgroundTintList = ColorStateList.valueOf(theme.accent)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            tag = "online_source_token_input"
+        }
+        val statusView = text("", 14f, theme.muted).apply {
+            setPadding(dp(2), dp(8), dp(2), 0); tag = "online_source_test_status"
+            contentDescription = "在线音乐库连接状态"
+        }
+        fun labeled(label: String, field: View) = vertical().apply {
+            addView(text(label, 13f, theme.muted).apply { setPadding(dp(2), dp(10), 0, dp(5)) })
+            addView(field, LinearLayout.LayoutParams(-1, -2))
+        }
+        val container = vertical().apply {
+            setPadding(dp(20), 0, dp(20), dp(8))
+            addView(labeled("名称", nameInput))
+            addView(labeled("索引地址", urlInput))
+            addView(labeled("访问令牌", tokenInput))
+            addView(statusView)
+        }
+        val dialog = showDialog(dialogBuilder(if (existing == null) "添加在线音乐库" else "编辑在线音乐库")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("测试连接", null)
+            .setPositiveButton("保存", null))
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply { tag = "online_source_test_button" }.setOnClickListener {
+            val urlText = if (existing != null) existing.treeUri else urlInput.text.toString().trim()
+            val normalized = try { RemoteLibrary.normalizeIndexUrl(urlText, BuildConfig.DEBUG) } catch (e: Exception) {
+                statusView.text = e.message ?: "索引地址格式不正确"; return@setOnClickListener
+            }
+            val token = RemoteLibrary.normalizeToken(tokenInput.text.toString())
+            statusView.text = "正在连接…"
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = false
+            work.execute {
+                val result = RemoteIndexClient().fetchIndex(normalized, token, allowLocalHttp = BuildConfig.DEBUG)
+                val message = when (result) {
+                    is RemoteFetchResult.Success -> try {
+                        val index = RemoteLibrary.parseIndex(result.data.toString(Charsets.UTF_8), normalized, BuildConfig.DEBUG)
+                        "连接成功 · ${index.tracks.size} 首歌曲${if (index.name.isNotBlank()) " · ${index.name}" else ""}"
+                    } catch (e: Exception) { "索引格式错误：${e.message}" }
+                    is RemoteFetchResult.NotModified -> "连接成功 · 1 首歌曲"
+                    is RemoteFetchResult.AuthRequired -> "授权失败，请检查令牌"
+                    is RemoteFetchResult.Failure -> result.message
+                }
+                main.post {
+                    if (isDestroyed) return@post
+                    statusView.text = message
+                    statusView.setTextColor(if (message.startsWith("连接成功")) theme.accent else theme.muted)
+                    if (dialog.isShowing) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = true
+                }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply { tag = "online_source_save_button" }.setOnClickListener {
+            val name = nameInput.text.toString().trim()
+            if (name.isBlank()) { nameInput.error = "请输入来源名称"; return@setOnClickListener }
+            if (name.length > 80) { nameInput.error = "来源名称最多 80 个字符"; return@setOnClickListener }
+            val urlText = if (existing != null) existing.treeUri else urlInput.text.toString().trim()
+            val normalized = try { RemoteLibrary.normalizeIndexUrl(urlText, BuildConfig.DEBUG) } catch (e: Exception) {
+                statusView.text = e.message ?: "索引地址格式不正确"; return@setOnClickListener
+            }
+            val token = tokenInput.text.toString()
+            dialog.dismiss()
+            runOperation {
+                if (existing != null) repository.updateRemoteSource(existing.id, name, token)
+                else repository.addRemoteSource(name, normalized, token)
+                main.post { if (!isDestroyed) toast(if (existing == null) "已添加在线音乐库，正在刷新" else "已更新在线音乐库") }
+            }
+        }
+    }
+
+    private fun localSourceCard(source: MusicSource): View = vertical().apply {
         background = card(); setPadding(dp(13), dp(14), dp(13), dp(13)); contentDescription = "来源：${source.name}，${source.path}"
         val header = horizontal()
         header.addView(IconView(this@MainActivity, if (source.removable) "usb" else "folder", theme.muted).apply { background = theme.control(dp(11).toFloat()) }, LinearLayout.LayoutParams(dp(55), dp(55)))
@@ -943,7 +1106,7 @@ class MainActivity : Activity() {
             SourceStatus.READY -> if (source.removable) "已连接" else "扫描完成"
             SourceStatus.SCANNING -> "正在扫描${if (source.scanProgress >= 0) " ${source.scanProgress}%" else ""}"
             SourceStatus.OFFLINE -> "未连接"
-            SourceStatus.PERMISSION_REQUIRED -> "访问权限失效"
+            SourceStatus.PERMISSION_REQUIRED, SourceStatus.AUTH_REQUIRED -> "访问权限失效"
             SourceStatus.ERROR -> "扫描未完成"
         }
         val counts = horizontal().apply {
@@ -2081,11 +2244,11 @@ class MainActivity : Activity() {
 
         center.section("来源", "音乐库与扫描")
         center.entry("folder", "音乐来源管理",
-            "${library.sources.count { it.available }} 个可用目录 · ${library.tracks.count { it.available }} 首可用歌曲") {
+            "${library.sources.count { it.available }} 个可用来源 · ${library.tracks.count { it.available }} 首可用歌曲") {
             dialog.dismiss()
             switchPage(2)
         }
-        center.entry("refresh", "扫描设置", "全部扫描、按目录重新扫描或取消扫描") {
+        center.entry("refresh", "扫描设置", "全部扫描、刷新在线库或取消扫描") {
             dialog.dismiss()
             val sources = library.sources
             if (sources.isEmpty()) {
@@ -2097,10 +2260,11 @@ class MainActivity : Activity() {
                 val actions = mutableListOf("全部扫描")
                 for (source in sources) {
                     val action = when (source.status) {
-                        SourceStatus.SCANNING -> "取消扫描"
-                        SourceStatus.PERMISSION_REQUIRED -> "重新授权"
-                        SourceStatus.OFFLINE -> "查看离线来源"
-                        else -> "重新扫描"
+                        SourceStatus.SCANNING -> if (source.kind == SourceKind.REMOTE) "取消刷新" else "取消扫描"
+                        SourceStatus.PERMISSION_REQUIRED, SourceStatus.AUTH_REQUIRED ->
+                            if (source.kind == SourceKind.REMOTE) "更新令牌" else "重新授权"
+                        SourceStatus.OFFLINE -> if (source.kind == SourceKind.REMOTE) "刷新在线库" else "查看离线来源"
+                        else -> if (source.kind == SourceKind.REMOTE) "刷新列表" else "重新扫描"
                     }
                     actions += "$action · ${source.name}"
                 }
@@ -2111,10 +2275,12 @@ class MainActivity : Activity() {
                         return@setItems
                     }
                     val source = sources[index - 1]
-                    when (source.status) {
-                        SourceStatus.SCANNING -> runOperation { repository.cancelScan(source.id) }
-                        SourceStatus.PERMISSION_REQUIRED -> chooseDirectory(source.id)
-                        SourceStatus.OFFLINE -> Unit
+                    when {
+                        source.status == SourceStatus.SCANNING -> runOperation { repository.cancelScan(source.id) }
+                        source.kind == SourceKind.REMOTE && (source.status == SourceStatus.PERMISSION_REQUIRED || source.status == SourceStatus.AUTH_REQUIRED) -> showRemoteSourceDialog(source)
+                        source.status == SourceStatus.PERMISSION_REQUIRED -> chooseDirectory(source.id)
+                        source.kind == SourceKind.REMOTE -> runOperation { repository.scanSource(source.id) }
+                        source.status == SourceStatus.OFFLINE -> Unit
                         else -> runOperation { repository.scanSource(source.id) }
                     }
                 }.setNegativeButton("取消", null))

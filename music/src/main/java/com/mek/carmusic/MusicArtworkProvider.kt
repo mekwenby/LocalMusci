@@ -98,6 +98,8 @@ class MusicArtworkProvider : ContentProvider() {
                         candidate.name == file.name &&
                         file.name.matches(Regex("[a-f0-9]{64}\\.jpg")) &&
                         file.isFile && file.length() in 1..MAX_COVER_BYTES
+                }?.also {
+                    if (RemoteLibrary.isRemoteIdentity(track.identity)) runCatching { it.setLastModified(System.currentTimeMillis()) }
                 }
             } catch (_: Exception) { null }
         }

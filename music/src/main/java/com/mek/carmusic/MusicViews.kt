@@ -152,6 +152,20 @@ class IconView @JvmOverloads constructor(context: Context, icon: String = "music
                     line(13.5f, 15.5f, 22.5f, 15.5f)
                 }
             }
+            "cloud", "online" -> {
+                p.strokeWidth = 1.85f
+                path.moveTo(6.8f, 18.4f)
+                path.cubicTo(3.5f, 18.4f, 2f, 16.3f, 2f, 13.9f)
+                path.cubicTo(2f, 11.5f, 3.8f, 9.8f, 6.2f, 9.6f)
+                path.cubicTo(7f, 6.3f, 9.9f, 4f, 13.2f, 4f)
+                path.cubicTo(16.9f, 4f, 19.6f, 6.6f, 19.9f, 10f)
+                path.cubicTo(21.6f, 10.5f, 22.5f, 12f, 22.5f, 13.8f)
+                path.cubicTo(22.5f, 16.4f, 20.5f, 18.4f, 17.6f, 18.4f)
+                path.lineTo(6.8f, 18.4f)
+                path.close()
+                if (filled) p.style = Paint.Style.FILL
+                canvas.drawPath(path, p)
+            }
             "folder" -> {
                 path.moveTo(2.5f, 7f)
                 path.quadTo(2.5f, 4.4f, 5f, 4.4f)

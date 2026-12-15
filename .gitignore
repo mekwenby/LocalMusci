@@ -11,6 +11,8 @@ __pycache__/
 *.pyo
 
 # Local build, evidence and generated intermediate files
+Library/
+dist/
 artifacts/
 design-references/
 artwork/

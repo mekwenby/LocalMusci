@@ -5,13 +5,14 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** File identities live independently from directory grants and user playlists. */
-class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 3) {
+class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 4) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE sources (
             id INTEGER PRIMARY KEY AUTOINCREMENT, tree_uri TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
             path TEXT NOT NULL, removable INTEGER NOT NULL, status TEXT NOT NULL, available INTEGER NOT NULL DEFAULT 1,
-            progress INTEGER NOT NULL DEFAULT -1, detail TEXT NOT NULL DEFAULT '', scanned_at INTEGER NOT NULL DEFAULT 0)""")
+            progress INTEGER NOT NULL DEFAULT -1, detail TEXT NOT NULL DEFAULT '', scanned_at INTEGER NOT NULL DEFAULT 0,
+            kind TEXT NOT NULL DEFAULT 'LOCAL', etag TEXT, last_modified TEXT)""")
         db.execSQL("""CREATE TABLE tracks (
             id INTEGER PRIMARY KEY AUTOINCREMENT, identity TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
             artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL DEFAULT 0,
@@ -42,6 +43,11 @@ class MusicDatabase(context: Context, name: String = "music-library.db") : SQLit
             // Older libraries have no reliable import timestamp or playback history.
             db.execSQL("ALTER TABLE tracks ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE sources ADD COLUMN kind TEXT NOT NULL DEFAULT 'LOCAL'")
+            db.execSQL("ALTER TABLE sources ADD COLUMN etag TEXT")
+            db.execSQL("ALTER TABLE sources ADD COLUMN last_modified TEXT")
         }
     }
 }

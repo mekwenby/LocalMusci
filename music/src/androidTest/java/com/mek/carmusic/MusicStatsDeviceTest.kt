@@ -137,7 +137,7 @@ class MusicStatsDeviceTest {
             }
             MusicDatabase(app, name).use { helper ->
                 val db = helper.writableDatabase
-                assertEquals(3, db.version)
+                assertEquals(4, db.version)
                 before.forEach { (table, old) -> assertEquals("$table rows survive migration exactly", old.second, rows(db, table, old.first)) }
                 db.rawQuery("SELECT added_at, play_count FROM tracks ORDER BY id", null).use { cursor ->
                     var count = 0
@@ -159,7 +159,7 @@ class MusicStatsDeviceTest {
         try {
             MusicDatabase(app, name).use { helper ->
                 val db = helper.writableDatabase
-                assertEquals(3, db.version)
+                assertEquals(4, db.version)
                 val found = mutableSetOf<String>()
                 db.rawQuery("PRAGMA table_info(tracks)", null).use { cursor ->
                     while (cursor.moveToNext()) {
