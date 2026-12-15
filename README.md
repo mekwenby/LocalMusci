@@ -1,6 +1,8 @@
 # 本地音乐（LocalMusic）
 
-适用于银河 L6 1440×1920 竖屏车机的本地音乐播放器，支持本地／U盘音乐、九套主题、歌词与自建歌单。独立包名 `com.mek.carmusic`，最低 Android 11（API 30），compile/targetSdk 35。当前版本 2.3.0，源码以 Apache-2.0 许可证开源。
+适用于银河 L6 1440×1920 竖屏车机的本地音乐播放器，支持本地／U盘音乐、九套主题、歌词与自建歌单。独立包名 `com.mek.carmusic`，最低 Android 11（API 30），compile/targetSdk 35。当前版本 2.3.1，源码以 Apache-2.0 许可证开源。
+
+2.3.1 将在线音乐缓存总预算提升至 1 GB（音频流式缓存 960 MB，封面／歌词缓存 64 MB，均按 LRU 清理）。播放在线曲目时按当前队列或随机播放顺序预载接下来 3 首在线曲目的音频到磁盘缓存，并顺带预取对应 LRC；暂停、切歌、随机顺序变化或来源不可用时会取消或更新预载任务，预载失败不会影响当前播放或来源状态。
 
 2.3.0 新增可选「在线音乐库」来源：在「来源 → 添加在线音乐库」填写索引地址与访问令牌（HTTPS 静态服务器提供 `index.json`、音频、封面和 LRC），在线曲目与本地曲目共用音乐库、搜索、歌单、收藏、播放次数和播放队列。请求以 Bearer 令牌鉴权；令牌仅保存在应用私有设置中，不写入索引地址、诊断或日志。封面与歌词下载到应用私有缓存，音频使用 96 MB 流式缓存，封面／歌词缓存上限 32 MB，合计不超过 128 MB（LRU）。刷新失败、断网或令牌失效时保留已有索引、歌单、收藏和队列，并把来源标记为不可用；恢复后不会自动续播。在线来源仅在用户手动刷新、测试连接或播放时访问用户配置的服务器；默认本地播放不访问网络，不含遥测。
 
@@ -134,7 +136,7 @@ node scripts/sync-remote-dist.mjs
 
 正式构建创建并复用 `.signing/local-music-release.p12` 与 `.signing/music-release.properties`，拥有独立的签名身份。CI 通过 GitHub Actions secrets 提供同一签名密钥；`.signing/` 目录不会进入仓库、APK 或源码压缩包。请妥善备份 `.signing` 或 GitHub secrets 对应的密钥以支持后续覆盖升级。
 
-正式安装包由 GitHub Actions 在匹配 `v<versionName>` 的 tag 上构建并发布到 GitHub Releases（例如 `LocalMusic-2.3.0-release.apk`）。正式版与调试版签名不同，首次从调试版转正式版需要卸载调试版；已有正式版后续应使用同一签名覆盖升级，保留音乐库和设置。
+正式安装包由 GitHub Actions 在匹配 `v<versionName>` 的 tag 上构建并发布到 GitHub Releases（例如 `LocalMusic-2.3.1-release.apk`）。正式版与调试版签名不同，首次从调试版转正式版需要卸载调试版；已有正式版后续应使用同一签名覆盖升级，保留音乐库和设置。
 
 ## 验证
 

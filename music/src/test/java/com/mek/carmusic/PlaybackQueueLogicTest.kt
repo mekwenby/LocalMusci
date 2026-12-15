@@ -57,4 +57,23 @@ class PlaybackQueueLogicTest {
         assertEquals(20_000L, PlaybackQueueLogic.boundPosition(50_000, 20_000))
         assertEquals(50_000L, PlaybackQueueLogic.boundPosition(50_000, 0))
     }
+
+    @Test fun preloadUpcomingIndicesFollowQueueBoundaries() {
+        assertEquals(listOf(1, 2, 3), PlaybackQueueLogic.upcomingIndices(0, 5, PlayMode.SEQUENTIAL, 3))
+        assertEquals(listOf(3, 4), PlaybackQueueLogic.upcomingIndices(2, 5, PlayMode.SEQUENTIAL, 3))
+        assertEquals(emptyList<Int>(), PlaybackQueueLogic.upcomingIndices(4, 5, PlayMode.SEQUENTIAL, 3))
+        assertEquals(listOf(1, 2, 3), PlaybackQueueLogic.upcomingIndices(0, 5, PlayMode.REPEAT_ONE, 3))
+        assertEquals(emptyList<Int>(), PlaybackQueueLogic.upcomingIndices(0, 1, PlayMode.SEQUENTIAL, 3))
+        assertEquals(emptyList<Int>(), PlaybackQueueLogic.upcomingIndices(0, 5, PlayMode.SEQUENTIAL, 0))
+    }
+
+    @Test fun preloadUpcomingIndicesFollowShuffleAndWrapOnce() {
+        // Shuffled order [2, 0, 4, 1, 3]; getNextIndex returns -1 at the end.
+        val next = mapOf(2 to 0, 0 to 4, 4 to 1, 1 to 3, 3 to -1)
+        val shuffleNext: (Int) -> Int? = { next[it]?.takeIf { value -> value >= 0 } }
+        assertEquals(listOf(0, 4, 1), PlaybackQueueLogic.upcomingIndices(2, 5, PlayMode.SHUFFLE, 3, shuffleNext, 2))
+        assertEquals(listOf(2, 0, 4), PlaybackQueueLogic.upcomingIndices(3, 5, PlayMode.SHUFFLE, 3, shuffleNext, 2))
+        assertEquals(listOf(3, 2, 0), PlaybackQueueLogic.upcomingIndices(1, 5, PlayMode.SHUFFLE, 3, shuffleNext, 2))
+        assertEquals(emptyList<Int>(), PlaybackQueueLogic.upcomingIndices(2, 5, PlayMode.SHUFFLE, 3, { 2 }, 2))
+    }
 }

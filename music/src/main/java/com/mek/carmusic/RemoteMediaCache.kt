@@ -16,7 +16,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 
-/** Process-wide 128 MB remote cache budget: 96 MB audio LRU + 32 MB covers/lyrics LRU. */
+/** Process-wide 1 GB remote cache budget: 960 MB audio LRU + 64 MB covers/lyrics LRU. */
 @OptIn(UnstableApi::class)
 internal class RemoteMediaCache(context: Context) {
     private val app = context.applicationContext
@@ -28,10 +28,31 @@ internal class RemoteMediaCache(context: Context) {
 
     companion object {
         const val AUDIO_CACHE_DIR = "remote-audio-cache"
-        const val AUDIO_MAX_BYTES = 96L * 1024 * 1024
-        const val META_MAX_BYTES = 32L * 1024 * 1024
+        const val AUDIO_MAX_BYTES = 960L * 1024 * 1024
+        const val META_MAX_BYTES = 64L * 1024 * 1024
         const val TOTAL_MAX_BYTES = AUDIO_MAX_BYTES + META_MAX_BYTES
     }
+}
+
+/** Shared auth-aware cache chain so playback and preloading use identical cache keys. */
+@OptIn(UnstableApi::class)
+internal fun createRemoteCacheDataSourceFactory(
+    cache: RemoteMediaCache,
+    authHeaders: (String) -> Map<String, String>,
+): CacheDataSource.Factory {
+    val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent("LocalMusic/${BuildConfig.VERSION_NAME}")
+        .setConnectTimeoutMs(10_000)
+        .setReadTimeoutMs(20_000)
+        .setAllowCrossProtocolRedirects(false)
+    val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
+        val headers = authHeaders(dataSpec.uri.toString())
+        if (headers.isEmpty()) dataSpec else dataSpec.withAdditionalHeaders(headers)
+    }
+    return CacheDataSource.Factory()
+        .setCache(cache.audioCache)
+        .setUpstreamDataSourceFactory(resolvingFactory)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 }
 
 /** Routes remote HTTPS playback through the cache/auth chain while local files keep the default path. */
@@ -45,19 +66,7 @@ internal class RemotePlaybackDataSourceFactory(
     private val appContext = context.applicationContext
     private val localFactory: DataSource.Factory by lazy { DefaultDataSource.Factory(appContext) }
     private val remoteFactory: DataSource.Factory by lazy {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("LocalMusic/${BuildConfig.VERSION_NAME}")
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(20_000)
-            .setAllowCrossProtocolRedirects(false)
-        val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
-            val headers = authHeaders(dataSpec.uri.toString())
-            if (headers.isEmpty()) dataSpec else dataSpec.withAdditionalHeaders(headers)
-        }
-        CacheDataSource.Factory()
-            .setCache(cache.audioCache)
-            .setUpstreamDataSourceFactory(resolvingFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        createRemoteCacheDataSourceFactory(cache, authHeaders)
     }
 
     override fun createDataSource(): DataSource =

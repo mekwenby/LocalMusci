@@ -25,6 +25,8 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
+private const val PRELOAD_AHEAD_COUNT = 3
+
 /** The service is the sole owner of the player, queue, focus and media notification. */
 @UnstableApi
 class PlaybackService : MediaSessionService() {
@@ -33,6 +35,7 @@ class PlaybackService : MediaSessionService() {
     private val remoteCache get() = (application as MusicApplication).remoteMediaCache
     private lateinit var player: ExoPlayer
     private lateinit var artworkCache: MediaArtworkCache
+    private lateinit var preloader: RemotePreloader
     private var session: MediaSession? = null
     private var mode = PlayMode.SEQUENTIAL
     private var errorMessage: String? = null
@@ -65,6 +68,11 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         artworkCache = MediaArtworkCache(this)
+        preloader = RemotePreloader(
+            remoteCache,
+            { url -> repository.remoteAuthHeaders(url) },
+            { track -> repository.loadLyrics(track) },
+        )
         // A partial CPU wake lock keeps local/U盘 audio running with the display asleep.
         // ExoPlayer holds it only while playback is active; no Wi-Fi or screen wake lock is used.
         val dataSourceFactory = RemotePlaybackDataSourceFactory(
@@ -127,6 +135,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         repository.removeListener(libraryListener)
+        if (::preloader.isInitialized) preloader.release()
         if (::player.isInitialized) persistQueue()
         restoring = true
         if (::player.isInitialized) player.removeListener(playerListener)
@@ -247,6 +256,11 @@ class PlaybackService : MediaSessionService() {
                 setError(null)
             }
             persistQueue()
+            updatePreload()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            updatePreload()
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
@@ -328,7 +342,11 @@ class PlaybackService : MediaSessionService() {
         persistQueue()
     }
 
-    private fun pause() { player.pause(); persistQueue() }
+    private fun pause() {
+        player.pause()
+        if (::preloader.isInitialized) preloader.clear()
+        persistQueue()
+    }
 
     private fun seek(positionMs: Long) {
         val track = player.currentMediaItem?.mediaId?.toLongOrNull()?.let(repository::resolveTrack) ?: return
@@ -374,12 +392,14 @@ class PlaybackService : MediaSessionService() {
         if (enteringShuffle) reshuffle()
         publishExtras()
         persistQueue()
+        updatePreload()
     }
 
     /** Replaces ExoPlayer's current shuffle order with a freshly randomized one for the queue. */
     private fun reshuffle() {
         if (!::player.isInitialized || player.mediaItemCount == 0) return
         player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(player.mediaItemCount))
+        if (::preloader.isInitialized) updatePreload()
     }
 
     private fun applyMode() {
@@ -404,6 +424,29 @@ class PlaybackService : MediaSessionService() {
         refreshCurrentArtwork()
         // Reconnecting the disk deliberately leaves playback paused until the user resumes it.
         publishExtras()
+        updatePreload()
+    }
+
+    private fun updatePreload() {
+        if (!::preloader.isInitialized || restoring || !::player.isInitialized) return
+        if (!player.isPlaying || player.mediaItemCount <= 1) {
+            preloader.clear()
+            return
+        }
+        val count = player.mediaItemCount
+        val shuffleOrder = if (mode == PlayMode.SHUFFLE) player.shuffleOrder else null
+        val indices = PlaybackQueueLogic.upcomingIndices(
+            currentIndex = player.currentMediaItemIndex,
+            count = count,
+            mode = mode,
+            ahead = PRELOAD_AHEAD_COUNT,
+            shuffleNext = { index -> shuffleOrder?.getNextIndex(index)?.takeIf { it >= 0 } },
+            shuffleFirst = shuffleOrder?.firstIndex,
+        )
+        val targets = indices.mapNotNull { index ->
+            player.getMediaItemAt(index).mediaId.toLongOrNull()?.let(repository::resolveTrack)
+        }.filter { it.available && RemoteLibrary.isRemoteTrack(it) }
+        preloader.setTargets(targets)
     }
 
     private fun refreshItem(index: Int, track: Track) {

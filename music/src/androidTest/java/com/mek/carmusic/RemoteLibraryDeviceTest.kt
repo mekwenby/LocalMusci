@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -26,6 +27,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -74,10 +76,11 @@ class RemoteLibraryDeviceTest {
         }
     }
 
-    private fun newServer() = FakeRemoteServer(
+    private fun newServer(trackCount: Int = 1) = FakeRemoteServer(
         audio = fixtureBytes("晚风.mp3"),
         cover = sampleCover(),
         lyrics = "[00:00.00]远程歌词\n[00:05.00]第二句\n".toByteArray(Charsets.UTF_8),
+        trackCount = trackCount,
     )
 
     @Test fun remoteScanAuthCoverLyricsAndConditionalRefresh() {
@@ -196,7 +199,7 @@ class RemoteLibraryDeviceTest {
                     ui { playing = player?.isPlaying == true }
                     playing && server.audioRequests.get() > 0
                 }
-                await("played bytes enter the 112 MB audio cache") {
+                await("played bytes enter the 960 MB audio cache") {
                     File(context.filesDir, "remote-audio-cache").walkTopDown().any { it.isFile && it.length() > 0 }
                 }
             } finally {
@@ -215,6 +218,81 @@ class RemoteLibraryDeviceTest {
             await("recovered source is ready again") {
                 repository.snapshot().sources.firstOrNull { it.id == id }?.status == SourceStatus.READY &&
                     repository.resolveTrack(track.id)?.available == true
+            }
+        }
+    }
+
+    @Test fun preloadNextThreeTracksAndReuseCacheOnPlayback() {
+        newServer(trackCount = 4).use { server ->
+            val url = "http://127.0.0.1:${server.port}/index.json"
+            val id = repository.addRemoteSource("预载测试", url, "test-token")
+            await("four remote tracks ready with covers") {
+                val source = repository.snapshot().sources.firstOrNull { it.id == id }
+                source?.status == SourceStatus.READY && source.songCount == 4 &&
+                    repository.snapshot().tracks.size == 4 && repository.snapshot().tracks.all { it.coverPath != null }
+            }
+            val tracks = repository.snapshot().tracks.sortedBy { it.title }
+            assertEquals(listOf("远程歌曲", "远程歌曲 2", "远程歌曲 3", "远程歌曲 4"), tracks.map { it.title })
+
+            val preloader = RemotePreloader(
+                app.remoteMediaCache,
+                { candidate -> repository.remoteAuthHeaders(candidate) },
+                { track -> repository.loadLyrics(track) },
+            )
+            var player: ExoPlayer? = null
+            try {
+                preloader.setTargets(tracks.drop(1))
+                await("preloader fetches next three tracks") {
+                    (2..4).all { server.audioRequestsFor(it) > 0 }
+                }
+                await("preloaded audio is fully cached") {
+                    val cache = app.remoteMediaCache.audioCache
+                    tracks.drop(1).all { track ->
+                        val length = ContentMetadata.getContentLength(cache.getContentMetadata(track.contentUri))
+                        length > 0 && cache.getCachedBytes(track.contentUri, 0, length) >= length
+                    }
+                }
+                await("preloader also warms next lyrics cache") {
+                    tracks.drop(1).all { track ->
+                        File(context.filesDir, "lyrics/${RemoteLibrary.sha256Hex(track.identity)}.lrc").isFile
+                    }
+                }
+
+                val preloaded = tracks[1]
+                val requestsBefore = server.audioRequestsFor(2)
+                val factory = RemotePlaybackDataSourceFactory(
+                    context, app.remoteMediaCache,
+                    { candidate -> repository.isRemoteUrl(candidate) },
+                    { candidate -> repository.remoteAuthHeaders(candidate) },
+                )
+                ui {
+                    val created = ExoPlayer.Builder(context)
+                        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(factory))
+                        .build()
+                    player = created
+                    created.setMediaItem(MediaItem.Builder()
+                        .setUri(preloaded.contentUri).setMimeType(preloaded.mimeType).build())
+                    created.prepare()
+                    created.play()
+                }
+                await("preloaded track plays") {
+                    var playing = false
+                    ui { playing = player?.isPlaying == true }
+                    playing
+                }
+                Thread.sleep(250)
+                assertEquals("playback reuses preloaded cache without another request",
+                    requestsBefore, server.audioRequestsFor(2))
+
+                preloader.clear()
+                server.failConnections = true
+                preloader.setTargets(listOf(tracks[0]))
+                Thread.sleep(400)
+                assertEquals(SourceStatus.READY, repository.snapshot().sources.single { it.id == id }.status)
+                server.failConnections = false
+            } finally {
+                preloader.release()
+                ui { player?.release(); player = null }
             }
         }
     }
@@ -293,6 +371,7 @@ private class FakeRemoteServer(
     private val audio: ByteArray,
     private val cover: ByteArray,
     private val lyrics: ByteArray,
+    private val trackCount: Int = 1,
 ) : Closeable {
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val port: Int = server.localPort
@@ -301,6 +380,9 @@ private class FakeRemoteServer(
     val indexRequests = AtomicInteger()
     val notModifiedResponses = AtomicInteger()
     val audioRequests = AtomicInteger()
+    private val trackAudioRequests = ConcurrentHashMap<Int, AtomicInteger>()
+
+    fun audioRequestsFor(track: Int): Int = trackAudioRequests[track]?.get() ?: 0
     private val running = AtomicBoolean(true)
     private val thread = Thread({
         while (running.get()) {
@@ -338,32 +420,49 @@ private class FakeRemoteServer(
             return
         }
         val path = parts[1].substringBefore('?')
-        when (path) {
-            "/index.json" -> {
-                indexRequests.incrementAndGet()
-                val etag = "\"index-v1\""
-                if (headers["if-none-match"] == etag) {
-                    notModifiedResponses.incrementAndGet()
-                    respond(output, 304, null, null, mapOf("ETag" to etag))
-                    return
-                }
-                val body = """
-                    {"version":1,"name":"Fake Remote","updatedAt":123456,"tracks":[{
-                      "id":"track1","title":"远程歌曲","artist":"远程歌手","album":"远程专辑",
-                      "durationMs":28000,"mime":"audio/mpeg","size":${audio.size},
-                      "url":"audio/track1.mp3","coverUrl":"covers/track1.jpg","lyricsUrl":"lyrics/track1.lrc","updatedAt":111
-                    }]}
-                """.trimIndent().toByteArray(Charsets.UTF_8)
-                respond(output, 200, "application/json", body, mapOf("ETag" to etag))
+        if (path == "/index.json") {
+            indexRequests.incrementAndGet()
+            val etag = "\"index-v1\""
+            if (headers["if-none-match"] == etag) {
+                notModifiedResponses.incrementAndGet()
+                respond(output, 304, null, null, mapOf("ETag" to etag))
+                return
             }
-            "/audio/track1.mp3" -> {
-                audioRequests.incrementAndGet()
-                serveAudio(output, headers["range"])
-            }
-            "/covers/track1.jpg" -> respond(output, 200, "image/jpeg", cover, mapOf("ETag" to "\"cover-v1\""))
-            "/lyrics/track1.lrc" -> respond(output, 200, "text/plain; charset=utf-8", lyrics, mapOf("ETag" to "\"lyrics-v1\""))
-            else -> respond(output, 404, "text/plain", ByteArray(0))
+            val body = indexJson().toByteArray(Charsets.UTF_8)
+            respond(output, 200, "application/json", body, mapOf("ETag" to etag))
+            return
         }
+        val audioMatch = Regex("^/audio/track(\\d+)\\.mp3$").matchEntire(path)
+        if (audioMatch != null) {
+            val track = audioMatch.groupValues[1].toIntOrNull()
+            if (track != null && track in 1..trackCount) {
+                audioRequests.incrementAndGet()
+                trackAudioRequests.computeIfAbsent(track) { AtomicInteger() }.incrementAndGet()
+                serveAudio(output, headers["range"])
+                return
+            }
+        }
+        val coverMatch = Regex("^/covers/track(\\d+)\\.jpg$").matchEntire(path)
+        val coverTrack = coverMatch?.groupValues?.get(1)?.toIntOrNull()
+        if (coverTrack != null && coverTrack in 1..trackCount) {
+            respond(output, 200, "image/jpeg", cover, mapOf("ETag" to "\"cover-v1\""))
+            return
+        }
+        val lyricsMatch = Regex("^/lyrics/track(\\d+)\\.lrc$").matchEntire(path)
+        val lyricsTrack = lyricsMatch?.groupValues?.get(1)?.toIntOrNull()
+        if (lyricsTrack != null && lyricsTrack in 1..trackCount) {
+            respond(output, 200, "text/plain; charset=utf-8", lyrics, mapOf("ETag" to "\"lyrics-v1\""))
+            return
+        }
+        respond(output, 404, "text/plain", ByteArray(0))
+    }
+
+    private fun indexJson(): String {
+        val tracks = (1..trackCount).joinToString(",") { number ->
+            val title = if (number == 1) "远程歌曲" else "远程歌曲 $number"
+            """{"id":"track$number","title":"$title","artist":"远程歌手","album":"远程专辑","durationMs":28000,"mime":"audio/mpeg","size":${audio.size},"url":"audio/track$number.mp3","coverUrl":"covers/track$number.jpg","lyricsUrl":"lyrics/track$number.lrc","updatedAt":111}"""
+        }
+        return """{"version":1,"name":"Fake Remote","updatedAt":123456,"tracks":[$tracks]}"""
     }
 
     private fun serveAudio(output: OutputStream, range: String?) {

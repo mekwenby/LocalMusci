@@ -41,6 +41,42 @@ internal object PlaybackQueueLogic {
     fun sequentialNeighbour(index: Int, count: Int, forward: Boolean): Int =
         if (count <= 0) -1 else Math.floorMod(index + if (forward) 1 else -1, count)
 
+    /**
+     * Indices that will follow [currentIndex], in playback order, for preloading.
+     * Sequential/repeat-one stop at the end of the queue; shuffle follows the current shuffle
+     * order and wraps once (shuffle mode uses repeat-all) while avoiding duplicates.
+     */
+    fun upcomingIndices(
+        currentIndex: Int,
+        count: Int,
+        mode: PlayMode,
+        ahead: Int,
+        shuffleNext: (Int) -> Int? = { null },
+        shuffleFirst: Int? = null,
+    ): List<Int> {
+        if (count <= 1 || currentIndex !in 0 until count || ahead <= 0) return emptyList()
+        val result = ArrayList<Int>(ahead)
+        val seen = HashSet<Int>().apply { add(currentIndex) }
+        var cursor = currentIndex
+        var steps = 0
+        while (result.size < ahead && steps < count + ahead) {
+            steps++
+            val next = when (mode) {
+                PlayMode.SEQUENTIAL, PlayMode.REPEAT_ONE ->
+                    if (cursor + 1 < count) cursor + 1 else break
+                PlayMode.SHUFFLE -> {
+                    val candidate = shuffleNext(cursor)
+                    if (candidate != null && candidate in 0 until count) candidate
+                    else shuffleFirst?.takeIf { it in 0 until count } ?: break
+                }
+            }
+            if (!seen.add(next)) break
+            result.add(next)
+            cursor = next
+        }
+        return result
+    }
+
     /** True when auto-advance wrapped from the last song of a shuffled cycle back to its first. */
     fun completedShuffleCycle(oldIndex: Int, newIndex: Int, count: Int,
         firstIndex: Int, lastIndex: Int): Boolean =
