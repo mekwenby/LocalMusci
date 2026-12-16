@@ -21,7 +21,7 @@ class LedStageView(
     context: Context,
     private val palette: LedPalette,
     private val scale: Float,
-    val spectrumStyle: SpectrumStyle = SpectrumStyle.THEME,
+    val spectrumStyle: SpectrumStyle = SpectrumStyle.SPRING,
     private val spectrumOnly: Boolean = false,
 ) : View(context) {
     fun interface LyricAnchorSource {
@@ -74,7 +74,7 @@ class LedStageView(
     private val bandCenters = FloatArray(barCount)
     private val anchorWindow = FloatArray(3)
     private val stageLocation = IntArray(2)
-    private val renderer = SpectrumRenderers.create(spectrumStyle)
+    private val renderer = SpectrumRenderers.create(spectrumStyle, context)
     private val frame = SpectrumFrame()
 
     private var ready = false

@@ -23,7 +23,7 @@ internal fun spectrumCount(detail: Int, full: Int, saver: Int, minimum: Int): In
 }
 
 /**
- * Shared stage for the four geometric and signal effects. Coordinates start at the center
+ * Shared stage for geometric and signal effects. Coordinates start at the center
  * of the visible stage. Keeping the depth clock separate from the pulse lets a hit accelerate
  * a particle or portal without pulling it backwards as the pulse decays.
  */

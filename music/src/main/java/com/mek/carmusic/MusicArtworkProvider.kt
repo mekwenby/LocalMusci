@@ -10,6 +10,8 @@ import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.OpenableColumns
+import android.util.LruCache
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -28,7 +30,9 @@ class MusicArtworkProvider : ContentProvider() {
         val callerUid = Binder.getCallingUid()
         try {
             if (mode != "r") throw SecurityException("Album artwork is read-only")
-            val descriptor = ParcelFileDescriptor.open(resolveFile(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+            val file = resolveFile(uri)
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            recordAccess(file)
             recordExternalRead(callerUid, null)
             return descriptor
         } catch (failure: Exception) {
@@ -85,6 +89,54 @@ class MusicArtworkProvider : ContentProvider() {
 
     companion object {
         internal const val MAX_COVER_BYTES = 4L * 1024 * 1024
+        private val jpegName = Regex("[a-f0-9]{64}\\.jpg")
+        // The mtime versions the JPEG for Media3 and the instrument cluster. Actual reads
+        // affect eviction priority only. A cold process falls back to the file's write time.
+        // The same private directory can be addressed through /data/data and /data/user/0.
+        // Its SHA-256 filenames already uniquely identify each cover across those aliases.
+        private val accessTimes = LruCache<String, Long>(4096)
+
+        internal fun recordAccess(file: File) {
+            accessTimes.put(file.name, System.currentTimeMillis())
+        }
+
+        internal fun lastAccess(file: File): Long =
+            maxOf(file.lastModified(), accessTimes.get(file.name) ?: 0L)
+
+        /** Keep an identical image's version, even when its track was re-indexed. */
+        internal fun publishCover(temporary: File, target: File): Boolean {
+            val size = temporary.length()
+            if (size !in 1..MAX_COVER_BYTES) return false
+            if (target.isFile) {
+                if (target.length() == size && sameContents(temporary, target)) return true
+                val previous = target.lastModified()
+                // Some devices expose whole seconds only through File.lastModified().
+                if (temporary.lastModified() <= previous && !temporary.setLastModified(previous + 1_000)) return false
+            }
+            // The temporary file is in the same private directory. Readers always get a complete JPEG.
+            return temporary.renameTo(target)
+        }
+
+        // Compare in small blocks while the scanner still holds the decoded bitmap.
+        private fun sameContents(temporary: File, target: File): Boolean {
+            return try {
+                temporary.inputStream().use { source ->
+                    DataInputStream(target.inputStream()).use { cached ->
+                        val a = ByteArray(DEFAULT_BUFFER_SIZE)
+                        val b = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val count = source.read(a)
+                            if (count == -1) break
+                            cached.readFully(b, 0, count)
+                            for (i in 0 until count) if (a[i] != b[i]) return false
+                        }
+                        cached.read() == -1
+                    }
+                }
+            } catch (_: FileNotFoundException) {
+                false // A concurrent LRU eviction can remove the previous file.
+            }
+        }
 
         /** Do not expose paths supplied by callers, audio documents, database files or symlinks. */
         internal fun coverFile(context: Context, track: Track): File? {
@@ -96,17 +148,17 @@ class MusicArtworkProvider : ContentProvider() {
                 file.takeIf {
                     candidate.parentFile?.canonicalFile == directory && file.parentFile == directory &&
                         candidate.name == file.name &&
-                        file.name.matches(Regex("[a-f0-9]{64}\\.jpg")) &&
+                        file.name.matches(jpegName) &&
                         file.isFile && file.length() in 1..MAX_COVER_BYTES
-                }?.also {
-                    if (RemoteLibrary.isRemoteIdentity(track.identity)) runCatching { it.setLastModified(System.currentTimeMillis()) }
                 }
             } catch (_: Exception) { null }
         }
 
-        internal fun artworkUri(context: Context, track: Track): Uri? = coverFile(context, track)?.let { file ->
+        internal fun artworkUri(context: Context, track: Track): Uri? =
+            coverFile(context, track)?.let { versionedUri(context, track.id, it) }
+
+        internal fun versionedUri(context: Context, trackId: Long, file: File): Uri =
             Uri.Builder().scheme("content").authority("${context.packageName}.artwork")
-                .appendPath(track.id.toString()).appendQueryParameter("v", "${file.lastModified()}-${file.length()}").build()
-        }
+                .appendPath(trackId.toString()).appendQueryParameter("v", "${file.lastModified()}-${file.length()}").build()
     }
 }

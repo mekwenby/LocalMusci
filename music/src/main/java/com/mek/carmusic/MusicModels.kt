@@ -35,6 +35,7 @@ data class Track(
     val mimeType: String = "",
     val addedAtMs: Long = 0,
     val playCount: Long = 0,
+    val modifiedMs: Long = 0,
 )
 
 data class UserPlaylist(

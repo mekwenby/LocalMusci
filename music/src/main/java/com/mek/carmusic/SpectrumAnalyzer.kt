@@ -113,6 +113,8 @@ class SpectrumAnalyzer(
         fft()
         val nyquistBin = fftSize / 2
         var fluxSum = 0f
+        val attack = 1f - exp(-dt / attackTau)
+        val release = 1f - exp(-dt / releaseTau)
         for (band in 0 until bandCount) {
             var magnitude = 0f
             for (bin in bandStart[band] until bandEnd[band].coerceAtMost(nyquistBin)) {
@@ -125,8 +127,8 @@ class SpectrumAnalyzer(
             val target = (normalized * bandTilt[band]).coerceIn(0f, 1f)
             fluxSum += max(0f, target - targets[band])
             targets[band] = target
-            val tau = if (target > bands[band]) attackTau else releaseTau
-            bands[band] += (target - bands[band]) * (1f - exp(-dt / tau))
+            val coefficient = if (target > bands[band]) attack else release
+            bands[band] += (target - bands[band]) * coefficient
             peaks[band] = max(peaks[band] - peakDecayPerSec * dt, bands[band])
         }
         flux = (fluxSum / bandCount).coerceIn(0f, 1f)

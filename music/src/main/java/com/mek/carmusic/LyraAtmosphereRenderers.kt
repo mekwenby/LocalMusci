@@ -276,9 +276,10 @@ internal class LyraEmoRenderer : SpectrumRenderer {
 
     private fun trace(canvas: Canvas, frame: SpectrumFrame) {
         val count = if (scene.live) frame.sampleCount.coerceIn(0, frame.samples.size) else 0
-        val segments = if (scene.mini) 104 else spectrumCount(scene.detail, 240, 160, 96)
+        val segments = if (scene.mini) 80 else spectrumCount(scene.detail, 168, 120, 72)
         val baseline = scene.h * if (scene.expanded) .54f else .838f
         val height = scene.h * if (scene.expanded) .31f else .184f
+        val strength = scene.hit * .52f + scene.bass * .48f + scene.mid * .32f
         path.rewind()
         for (i in 0..segments) {
             val p = i.toFloat() / segments
@@ -287,7 +288,6 @@ internal class LyraEmoRenderer : SpectrumRenderer {
             val echo = .21f * maxOf(0f, 1f - 14f * abs(u - .66f))
             val sample = if (count > 0) frame.samples[((count - 1).toLong() * i / segments).toInt()] else 0f
             val pcm = if (sample.isFinite()) sample.coerceIn(-1f, 1f) else 0f
-            val strength = scene.hit * .52f + scene.bass * .48f + scene.mid * .32f
             val y = baseline - height * ((qrs + echo) * strength + .19f * pcm)
             if (i == 0) path.moveTo(0f, y) else path.lineTo(p * scene.w, y)
         }
@@ -317,7 +317,7 @@ internal class LyraDreamRenderer : SpectrumRenderer {
         )
     }
     private val stems = Path()
-    private val petals = FloatArray(144 * 6 * 2)
+    private val petals = FloatArray(72 * 6 * 2)
     private val paint = fillPaint()
     private val stroke = linePaint()
 
@@ -354,7 +354,9 @@ internal class LyraDreamRenderer : SpectrumRenderer {
     }
 
     private fun meadow(canvas: Canvas, layer: Int) {
-        val count = if (scene.mini) 38 else spectrumCount(scene.detail, 144, 84, 42)
+        val count = if (scene.mini) 24 else spectrumCount(scene.detail, 72, 48, 26)
+        val cluster = spectrumCount(scene.detail, 6, 5, 3)
+        val fieldHeight = scene.h * (if (layer == 0) 1.2f else .82f) * (if (scene.expanded) 1.18f else .87f)
         stems.rewind()
         var n = 0
         for (i in 0 until count) {
@@ -362,14 +364,13 @@ internal class LyraDreamRenderer : SpectrumRenderer {
             val edge = abs(p * 2f - 1f)
             val energy = scene.bandPeak(i, count)
             val sway = sin(p * 8f + scene.time * 1.22f + layer) + .26f * sin(16f * p - scene.time)
-            val height = scene.h * (.08f + .074f * energy + .156f * seeds.size(i) + .15f * edge) *
-                (if (layer == 0) 1.2f else .82f) * (if (scene.expanded) 1.18f else .87f)
+            val height = fieldHeight * (.08f + .074f * energy + .156f * seeds.size(i) + .15f * edge)
             val x = scene.w * p
             val tipX = x + sway * height * (.15f + .15f * scene.beat)
             val tipY = scene.h - height * (1f + scene.hit * .12f)
             stems.moveTo(x, scene.h * 1.09f)
             stems.quadTo(x, tipY + height * .48f, tipX, tipY)
-            for (j in 0 until spectrumCount(scene.detail, 6, 5, 3)) {
+            for (j in 0 until cluster) {
                 val f = j / 25f
                 val offset = (if (j % 2 == 0) -1f else 1f) * j * scene.line * .34f
                 petals[n++] = lerp(tipX, x, f) + offset
@@ -381,12 +382,12 @@ internal class LyraDreamRenderer : SpectrumRenderer {
         canvas.drawPath(stems, stroke)
         stroke.color = if (layer == 0) 0xff8fb9ff.toInt() else 0xffd9b1ff.toInt()
         stroke.alpha = if (layer == 0) 83 else (140 + 99 * scene.mid).toInt()
-        stroke.strokeWidth = scene.line * (2.2f + layer * .83f + scene.hit * .71f)
+        stroke.strokeWidth = scene.line * (2.65f + layer * .95f + scene.hit * .71f)
         canvas.drawPoints(petals, 0, n, stroke)
     }
 
     private fun fireflies(canvas: Canvas) {
-        val count = if (scene.mini) 14 else spectrumCount(scene.detail, 56, 32, 16)
+        val count = if (scene.mini) 12 else spectrumCount(scene.detail, 27, 19, 11)
         for (i in 0 until count) {
             val phase = scene.time * (.46f + seeds.size(i) * .54f) + TAU * seeds.phase(i)
             val p = seeds.x(i)
@@ -423,6 +424,13 @@ internal class LyraOceanRenderer : SpectrumRenderer {
     private val bellHighlight = Path().apply {
         moveTo(-.62f, -.25f)
         quadTo(-.12f, -1.08f, .57f, -.39f)
+    }
+    private val skirt = Path().apply {
+        for (i in 0..7) {
+            val left = -.96f + i * .24f
+            val y = .12f + .20f * (1f - abs(left + .12f))
+            arcTo(left, y - .11f, left + .24f, y + .11f, 0f, 180f, true)
+        }
     }
     private val tentacles = Path()
     private val current = Path()
@@ -525,11 +533,7 @@ internal class LyraOceanRenderer : SpectrumRenderer {
         stroke.alpha = (103 * intensity).toInt()
         canvas.drawPath(ribs, stroke)
         stroke.alpha = (217 * intensity).toInt()
-        for (i in 0..7) {
-            val left = -.96f + i * .24f
-            val skirt = .12f + .20f * (1f - abs(left + .12f))
-            canvas.drawArc(left, skirt - .11f, left + .24f, skirt + .11f, 0f, 180f, false, stroke)
-        }
+        canvas.drawPath(skirt, stroke)
         stroke.strokeWidth = hair * 1.6f
         stroke.color = withAlpha(0xffcbfff3.toInt(), ((144f + 84f * scene.high) * intensity).toInt())
         canvas.drawPath(bellHighlight, stroke)
@@ -553,7 +557,7 @@ internal class LyraOceanRenderer : SpectrumRenderer {
 
     private fun drawCurrent(canvas: Canvas) {
         val curves = if (scene.mini) 2 else spectrumCount(scene.detail, 3, 2, 1)
-        val points = if (scene.mini) 22 else spectrumCount(scene.detail, 48, 32, 20)
+        val points = if (scene.mini) 18 else spectrumCount(scene.detail, 26, 22, 16)
         for (i in 0 until curves) {
             current.rewind()
             val phase = scene.time * .61f + i * .78f

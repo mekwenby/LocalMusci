@@ -8,8 +8,8 @@ import androidx.media3.datasource.cache.ContentMetadata
 import java.util.concurrent.Executors
 
 /**
- * Downloads the next few online tracks into the shared SimpleCache on a single background
- * thread. Failures are deliberately silent: preloading must never affect playback state.
+ * Downloads the next few online tracks into the shared SimpleCache. Small LRC files have their own
+ * serial worker so a long audio download cannot delay lyrics for an imminent track change.
  */
 @OptIn(UnstableApi::class)
 internal class RemotePreloader(
@@ -21,15 +21,18 @@ internal class RemotePreloader(
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "localmusic-preload").apply { isDaemon = true }
     }
+    private val lyricExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "localmusic-lyric-preload").apply { isDaemon = true }
+    }
     private val dataSourceFactory = createRemoteCacheDataSourceFactory(cache, authHeaders)
-    private var requestedSignature: List<Pair<Long, String>> = emptyList()
+    private var requestedSignature: List<Pair<LyricKey, String>> = emptyList()
     private var activeJob = 0L
     private var currentWriter: CacheWriter? = null
     private var released = false
 
     fun setTargets(tracks: List<Track>) {
         val copy = tracks.distinctBy { it.contentUri }
-        val signature = copy.map { it.id to it.contentUri }
+        val signature = copy.map { it.lyricKey to it.contentUri }
         synchronized(lock) {
             if (released || signature == requestedSignature) return
             requestedSignature = signature
@@ -38,6 +41,16 @@ internal class RemotePreloader(
             currentWriter = null
             if (copy.isEmpty()) return
             executor.execute { runJob(job, copy) }
+            lyricExecutor.execute {
+                for (track in copy) {
+                    if (!isCurrent(job)) break
+                    try {
+                        prefetchLyrics(track)
+                    } catch (_: Exception) {
+                        // Best-effort lyric cache warm-up only.
+                    }
+                }
+            }
         }
     }
 
@@ -53,6 +66,7 @@ internal class RemotePreloader(
             requestedSignature = emptyList()
         }
         executor.shutdownNow()
+        lyricExecutor.shutdownNow()
     }
 
     private fun isCurrent(job: Long): Boolean = synchronized(lock) { !released && activeJob == job }
@@ -88,12 +102,6 @@ internal class RemotePreloader(
                 } catch (_: Exception) {
                     // Cached metadata/read errors never affect playback.
                 }
-            }
-            if (!isCurrent(job)) return
-            try {
-                prefetchLyrics(track)
-            } catch (_: Exception) {
-                // Best-effort lyric cache warm-up only.
             }
         }
     }

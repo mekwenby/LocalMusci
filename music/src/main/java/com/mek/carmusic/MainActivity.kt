@@ -27,6 +27,7 @@ import android.widget.*
 import android.net.Uri
 import android.provider.Settings
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.Locale
 import androidx.media3.common.util.UnstableApi
@@ -110,12 +111,13 @@ class MainActivity : Activity() {
     private var miniTime: TextView? = null
     private var lyricViews = emptyList<TextView>()
     private var lyrics = Lyrics()
-    private var lyricsTrackId: Long? = null
+    private var lyricsKey: LyricKey? = null
+    private var lyricsRequest: CompletableFuture<Lyrics>? = null
     private var lyricPosition = Int.MIN_VALUE
     private var fullscreenLyrics = false
     private var ledStage: LedStageView? = null
     private var ledPalette: LedPalette? = null
-    private var spectrumStyle = SpectrumStyle.THEME
+    private var spectrumStyle = SpectrumStyle.SPRING
     private var lyricMode = LyricMode.SCROLL
     internal var selectedLyricAppearance = LyricAppearance()
         private set
@@ -185,7 +187,7 @@ class MainActivity : Activity() {
         VisualClock.policy.mode = PerformanceMode.fromPersisted(prefs.getString(PerformanceMode.KEY, null))
         orbitalMode = OrbitalMode.entries.firstOrNull { it.name == prefs.getString("orbital_mode", null) } ?: OrbitalMode.MOON
         trailColor = TrailColor.entries.firstOrNull { it.name == prefs.getString("trail_color", null) } ?: TrailColor.GREEN
-        spectrumStyle = SpectrumStyle.fromPersisted(prefs.getString("spectrum_style", null))
+        spectrumStyle = theme.spectrumSelection(prefs.getString(theme.spectrumKey, null))
         // Only new installs start in two-line mode. Preserve the implied default of older installs.
         lyricMode = if (prefs.all.isEmpty()) LyricMode.DUAL
             else LyricMode.fromPersisted(prefs.getString("lyric_mode", null))
@@ -239,6 +241,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         updateDialog?.dismiss(); updateDialog = null; updateDialogStatus = null; updateDialogProgress = null
         updates.close()
+        lyricsRequest?.cancel(false)
+        lyricsRequest = null
         lyricsDialog?.dismiss(); localPicker?.dismiss(); work.shutdown(); super.onDestroy()
     }
 
@@ -342,7 +346,13 @@ class MainActivity : Activity() {
         })
         root.setOnApplyWindowInsetsListener { view, insets ->
             val safe = insets.getInsets(WindowInsets.Type.displayCutout())
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom); insets
+            // Edge-to-edge artwork may extend behind the cutout while controls stay below it.
+            val fullSky = ledStage?.spectrumStyle == SpectrumStyle.BLADE_FIELD
+            val headerInset = if (!fullSky && theme.artworkBehindHeader) safe.top else 0
+            view.setPadding(safe.left, if (fullSky) 0 else safe.top - headerInset, safe.right, safe.bottom)
+            pageHost.setPadding(0, headerInset, 0, 0)
+            pageHost.clipToPadding = headerInset == 0
+            insets
         }
         setContentView(root)
         configureSystemBars()
@@ -357,7 +367,7 @@ class MainActivity : Activity() {
                 val applePlayer = theme == MusicTheme.APPLE_MUSIC && page == 3
                 val ledPlayer = page == 3 && fullscreenLyrics
                 val darkPlayer = applePlayer || ledPlayer
-                window.statusBarColor = if (darkPlayer) Color.TRANSPARENT else theme.background
+                window.statusBarColor = if (darkPlayer || (theme.artworkBehindHeader && page == 3)) Color.TRANSPARENT else theme.background
                 window.navigationBarColor = if (darkPlayer) Color.TRANSPARENT else theme.background
                 window.insetsController?.apply {
                     hide(WindowInsets.Type.systemBars())
@@ -449,6 +459,7 @@ class MainActivity : Activity() {
             navHost.addView(tab, LinearLayout.LayoutParams(0, -1, 1f))
         }
         updatePlayback(state)
+        root.requestApplyInsets()
         configureSystemBars()
     }
 
@@ -1237,19 +1248,25 @@ class MainActivity : Activity() {
 
     private fun buildPlayer() {
         val led = fullscreenLyrics
-        val palette = if (led) spectrumStyle.ledPalette(theme) else null
+        val palette = if (led) spectrumStyle.fixedPalette else null
         ledPalette = palette
         val body = contentPage()
         val future = !led && theme.playerArtwork == PlayerArtworkStyle.FUTURE
+        val blade = !led && theme == MusicTheme.BLADE_WORLD
         if (future) body.clipToPadding = false
         val art = if (future) FutureArtworkView(this, theme, orbitalMode, trailColor).apply {
-            tag = "future_artwork"
+            tag = if (blade) "blade_pulse" else "future_artwork"
             contentDescription = "播放主题，点击打开全屏歌词"
             isClickable = true
             isFocusable = true
             setOnClickListener { showFullscreenLyrics(true) }
             futureArt = this
         } else null
+        val headerArt = if (blade) BladePoster(this).apply {
+            tag = "future_artwork"
+            contentDescription = "无限剑制，点击打开全屏歌词"
+            setOnClickListener { showFullscreenLyrics(true) }
+        } else art
         var fullscreenHeader: View? = null
         if (led) {
             val host = ImmersivePlayer(this, hideControlsMs).apply { setBackgroundColor(palette!!.background) }
@@ -1261,8 +1278,8 @@ class MainActivity : Activity() {
             host.addView(body, FrameLayout.LayoutParams(-1, -1))
             pageHost.addView(host, FrameLayout.LayoutParams(-1, -1))
         } else {
-            if (theme == MusicTheme.CITY && art != null) {
-                pageHost.addView(art, FrameLayout.LayoutParams(-1, dp(380)))
+            if (theme.artworkBehindHeader && headerArt != null) {
+                pageHost.addView(headerArt, FrameLayout.LayoutParams(-1, dp(380)))
             }
             pageHost.addView(body)
         }
@@ -1274,6 +1291,13 @@ class MainActivity : Activity() {
         val accent = palette?.accent ?: playerAccent
         if (led) body.setPadding(dp(18), dp(12), dp(18), dp(26))
         else if (apple) body.setPadding(dp(32), dp(17), dp(32), dp(20))
+        if (led && spectrumStyle == SpectrumStyle.BLADE_FIELD) {
+            body.setOnApplyWindowInsetsListener { controls, insets ->
+                val top = insets.getInsets(WindowInsets.Type.displayCutout()).top
+                controls.setPadding(dp(18), dp(12) + top, dp(18), dp(26))
+                insets
+            }
+        }
         if (fullscreenLyrics) {
             val header = horizontal()
             fullscreenHeader = header
@@ -1358,17 +1382,24 @@ class MainActivity : Activity() {
             body.addView(space(10))
             fun addStage() {
                 if (art == null) return
-                if (theme == MusicTheme.CITY) {
-                    // Draw the skyline behind the transparent toolbar. Its lower edge follows the title.
+                if (theme.artworkBehindHeader && headerArt != null) {
+                    // The poster and skyline fill the header, including the cutout.
                     val space = View(this).apply {
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         setOnClickListener { showFullscreenLyrics(true) }
                         addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
-                            val h = bottom + dp(55)
-                            if (art.layoutParams.height != h) art.layoutParams = art.layoutParams.apply { height = h }
+                            val inset = pageHost.paddingTop
+                            val h = bottom + (if (blade) 0 else dp(55)) + inset
+                            val params = headerArt.layoutParams as FrameLayout.LayoutParams
+                            if (params.height != h || params.topMargin != -inset) {
+                                params.topMargin = -inset
+                                params.height = h
+                                headerArt.layoutParams = params
+                            }
                         }
                     }
                     body.addView(space, LinearLayout.LayoutParams(-1, 0, 1f))
+                    if (blade) body.addView(art, LinearLayout.LayoutParams(-1, dp(34)))
                 } else {
                     body.addView(art, LinearLayout.LayoutParams(-1, 0, 1f).apply {
                         leftMargin = -body.paddingLeft
@@ -1415,7 +1446,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val inline = theme == MusicTheme.CITY || theme == MusicTheme.TRAILS
+            val inline = theme.artworkBehindHeader || theme == MusicTheme.TRAILS
             val info = vertical().apply { gravity = Gravity.CENTER_VERTICAL }
             val align = if (inline) Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
             titleView = text("", when {
@@ -1463,9 +1494,12 @@ class MainActivity : Activity() {
                 band.addView(albumCover, LinearLayout.LayoutParams(dp(81), dp(81)).apply { rightMargin = dp(13) })
                 band.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
                 val signal = FutureSignal(this, theme, accent)
-                art.onFrame = signal::sample
+                art.onFrame = { frame ->
+                    signal.sample(frame)
+                    if (blade) (pauseIcon?.background as? BladePlayFace)?.pulse(frame.audioPulse)
+                }
                 band.addView(signal, LinearLayout.LayoutParams(dp(if (theme == MusicTheme.CITY) 112 else 74), dp(62)))
-                body.addView(band, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(if (theme == MusicTheme.CITY) 0 else 19) })
+                body.addView(band, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(if (theme.artworkBehindHeader) 0 else 19) })
                 if (theme == MusicTheme.TRAILS) addStage()
                 else body.addView(View(this).apply { setBackgroundColor(withAlpha(muted, 62)) },
                     LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(7) })
@@ -1549,6 +1583,7 @@ class MainActivity : Activity() {
             val deckKey = designed && (theme == MusicTheme.ORBITAL || primary ||
                 (theme == MusicTheme.TRAILS && (key.icon == "previous" || key.icon == "next")))
             key.background = when {
+                blade && deckKey && primary -> BladePlayFace()
                 deckKey -> theme.instrumentButton(primary, false, accent, scale * resources.displayMetrics.density)
                 mechanical -> theme.cassetteKey(dp(if (primary) 20 else 15).toFloat(), primary)
                 primary -> GradientDrawable().apply {
@@ -1697,15 +1732,27 @@ class MainActivity : Activity() {
             }
         }
         if (changedTrack) { fullscreenCover?.setCover(next.track?.coverPath); albumCover?.setCover(next.track?.coverPath) }
-        if (lyricsTrackId != next.track?.id || changedTrack) {
+        val key = next.track?.lyricKey
+        if (lyricsKey != key) {
             val offset = next.track?.id?.let { getSharedPreferences("music_ui", MODE_PRIVATE).getInt("lyrics_offset_$it", 0) } ?: 0
             lyricsSettings = lyricsSettings.copy(timeOffsetMs = offset).normalized()
-            lyricsTrackId = next.track?.id; lyrics = Lyrics(); lyricPosition = Int.MIN_VALUE
-            lyricsLoading = next.track != null
-            next.track?.let { track ->
-                work.execute {
-                    val loaded = runCatching { repository.loadLyrics(track) }.getOrDefault(Lyrics())
-                    main.post { if (!isDestroyed && state.track?.id == track.id) { lyrics = loaded; lyricsLoading = false; lyricPosition = Int.MIN_VALUE; updateLyrics() } }
+            lyricsRequest?.cancel(false)
+            lyricsKey = key
+            lyrics = Lyrics()
+            lyricPosition = Int.MIN_VALUE
+            val request = next.track?.takeIf { it.available }?.let(repository::requestLyrics)
+            lyricsRequest = request
+            lyricsLoading = request != null
+            request?.thenAccept { loaded ->
+                main.post {
+                    // A → B → A can post two results with the same key. Only the latest subscription owns the UI.
+                    if (isDestroyed || lyricsRequest !== request || lyricsKey != key) return@post
+                    lyricsRequest = null
+                    lyrics = loaded
+                    lyricsLoading = false
+                    lyricPosition = Int.MIN_VALUE
+                    refreshLyricsDialog?.invoke()
+                    updateLyrics()
                 }
             }
             refreshLyricsDialog?.invoke()
@@ -1718,10 +1765,9 @@ class MainActivity : Activity() {
     private fun updateLyrics() {
         val lyricTime = lyricsSettings.lyricPosition(state.positionMs)
         fullscreenLyricsView?.apply { setLyrics(lyrics, lyricsLoading); updatePosition(lyricTime) }
-        refreshLyricsDialog?.invoke()
         if (lyricViews.size != 3) return
         val index = lyrics.currentIndex(lyricTime)
-        if (index == lyricPosition && lyrics.synced) return
+        if (index == lyricPosition) return
         lyricPosition = index
         if (lyrics.synced) {
             val at = index.coerceAtLeast(0)
@@ -1730,9 +1776,13 @@ class MainActivity : Activity() {
             lyricViews[2].text = lyrics.lines.getOrNull(at + 1)?.text.orEmpty()
             lyricViews[1].setTextColor(if (index >= 0) { if (theme == MusicTheme.ORBITAL) theme.playerText else playerAccent } else theme.playerMuted)
         } else {
-            val plain = lyrics.plainText.lineSequence().filter { it.isNotBlank() }.toList()
+            val plain = lyrics.plainText.lineSequence().filter { it.isNotBlank() }.take(2).toList()
             lyricViews[0].text = if (plain.isNotEmpty()) "静态歌词 · 点击查看全文" else ""
-            lyricViews[1].text = plain.firstOrNull() ?: if (state.track == null) "你的音乐，随时相伴" else "暂无歌词"
+            lyricViews[1].text = plain.firstOrNull() ?: when {
+                state.track == null -> "你的音乐，随时相伴"
+                lyricsLoading -> "正在读取歌词…"
+                else -> "暂无歌词"
+            }
             lyricViews[2].text = plain.getOrNull(1).orEmpty()
             lyricViews[1].setTextColor(if (plain.isEmpty()) theme.playerMuted else theme.playerText)
         }
@@ -1911,6 +1961,7 @@ class MainActivity : Activity() {
         editor.apply()
         applyLyricFontSize()
         lyricPosition = Int.MIN_VALUE
+        refreshLyricsDialog?.invoke()
         updateLyrics()
     }
 
@@ -2012,21 +2063,25 @@ class MainActivity : Activity() {
                 row.background = if (selected) theme.card(rowRadius, true) else theme.control(rowRadius)
                 styleChecks[style]?.apply {
                     icon = if (selected) "check" else "album"
-                    tint = style.ledPalette(theme).accent
+                    tint = style.fixedPalette.accent
                 }
             }
         }
 
-        holder.addView(text("频谱样式", 19f, bold = true).apply { setPadding(dp(5), dp(4), dp(5), dp(2)) })
-        holder.addView(text("「极光潮汐」跟随主题变色，其他样式使用独立配色。", 13f, theme.muted).apply {
-            setPadding(dp(5), 0, dp(5), dp(10)); setLineSpacing(dp(4).toFloat(), 1f)
-        })
         SpectrumStyle.entries.forEach { style ->
-            if (style == SpectrumStyle.LYRA_DYNAMIC) {
-                holder.addView(space(14))
-                holder.addView(text("LyraFlow 演唱会", 19f, bold = true).apply { setPadding(dp(5), 0, dp(5), dp(8)) })
+            val section = when (style) {
+                SpectrumStyle.SPRING -> "四季"
+                SpectrumStyle.LED_EQUALIZER -> "经典频谱"
+                SpectrumStyle.LYRA_DYNAMIC -> "LyraFlow 演唱会"
+                SpectrumStyle.BLADE_FIELD -> "主题频谱"
+                else -> null
             }
-            val palette = style.ledPalette(theme)
+            if (section != null) {
+                holder.addView(text(section, 19f, bold = true).apply {
+                    setPadding(dp(5), dp(if (style == SpectrumStyle.SPRING) 4 else 14), dp(5), dp(8))
+                })
+            }
+            val palette = style.fixedPalette
             val row = horizontal().apply {
                 val rowRadius = dp(13).toFloat()
                 background = if (pendingStyle == style) theme.card(rowRadius, true) else theme.control(rowRadius)
@@ -2062,7 +2117,7 @@ class MainActivity : Activity() {
                 if (pendingStyle != spectrumStyle) {
                     spectrumStyle = pendingStyle
                     getSharedPreferences("music_ui", MODE_PRIVATE).edit()
-                        .putString("spectrum_style", spectrumStyle.name)
+                        .putString(theme.spectrumKey, spectrumStyle.name)
                         .apply()
                     renderPage()
                 }
@@ -2161,7 +2216,8 @@ class MainActivity : Activity() {
                     PlayerArtworkStyle.VINYL -> sample.addView(
                         RecordView(this@MainActivity).apply { this.theme = option }, FrameLayout.LayoutParams(-1, -1))
                     PlayerArtworkStyle.FUTURE -> sample.addView(
-                        FutureArtworkView(this@MainActivity, option, orbitalMode, trailColor, true),
+                        if (option == MusicTheme.BLADE_WORLD) BladePoster(this@MainActivity, preview = true)
+                        else FutureArtworkView(this@MainActivity, option, orbitalMode, trailColor, true),
                         FrameLayout.LayoutParams(-1, -1))
                     PlayerArtworkStyle.FLAT_COVER -> sample.addView(
                         CoverView(this@MainActivity, option, 14f), FrameLayout.LayoutParams(dp(47), dp(47), Gravity.CENTER))
@@ -2179,6 +2235,7 @@ class MainActivity : Activity() {
                     dialog.dismiss()
                     if (theme != option) {
                         theme = option
+                        spectrumStyle = theme.spectrumSelection(prefs.getString(theme.spectrumKey, null))
                         prefs.edit().putString("theme", option.name).apply()
                         buildShell()
                         toast("已切换为${option.label}")

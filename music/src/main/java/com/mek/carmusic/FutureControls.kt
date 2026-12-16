@@ -82,19 +82,29 @@ internal fun MusicTheme.instrumentButton(primary: Boolean, tool: Boolean, accent
 internal class FutureSignal(context: Context, private val theme: MusicTheme,
     private val color: Int, private val compact: Boolean = false) : View(context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val peaks = FloatArray(23) { .2f + .56f * abs(sin(it * .79f) * sin(it * .24f)) }
+    private val ringColors = if (theme == MusicTheme.BLADE_WORLD && !compact) {
+        intArrayOf(color, theme.secondary, 0xFFFFE3AC.toInt())
+    } else if (theme == MusicTheme.TRAILS && !compact) {
+        IntArray(3) { blend(color, theme.secondary, it * .42f) }
+    } else null
+    private val peaks = FloatArray(if (ringColors == null) 23 else 0) {
+        .2f + .56f * abs(sin(it * .79f) * sin(it * .24f))
+    }
     private var phase = 0f
     private var pulse = 0f
     fun sample(frame: SpectrumFrame) {
-        val values = frame.displayBands
         if (!frame.hasSignal && pulse == 0f && !frame.playing) return
-        if (frame.hasSignal) {
+        val nextPhase = frame.animMs % 12000 / 12000f * 360
+        if (ringColors != null) {
+            if (phase == nextPhase && pulse == frame.audioPulse) return
+        } else if (frame.hasSignal) {
+            val values = frame.displayBands
             for (i in peaks.indices) {
                 val index = i * values.size / peaks.size
                 peaks[i] = maxOf(values[index], values[minOf(index+1, values.lastIndex)])
             }
         }
-        phase = frame.animMs % 12000 / 12000f * 360
+        phase = nextPhase
         pulse = frame.audioPulse
         invalidate()
     }
@@ -110,7 +120,7 @@ internal class FutureSignal(context: Context, private val theme: MusicTheme,
         val mid = h / 2f
         p.color = color
         if (compact) {
-            if (theme == MusicTheme.CITY) {
+            if (theme.artworkBehindHeader) {
                 p.strokeWidth = s * .19f
                 repeat(3) {
                     p.color = if (it == 2) theme.secondary else color
@@ -125,12 +135,12 @@ internal class FutureSignal(context: Context, private val theme: MusicTheme,
                     c.drawRoundRect(x - w*.056f, mid-tall, x + w*.056f, mid+tall, s*.055f, s*.055f, p)
                 }
             }
-        } else if (theme == MusicTheme.TRAILS) {
+        } else if (ringColors != null) {
             p.strokeWidth = s * .03f
             p.strokeCap = Paint.Cap.ROUND
             p.style = Paint.Style.STROKE
-            for (i in 0..2) {
-                p.color = blend(color, theme.secondary, i*.42f)
+            for (i in ringColors.indices) {
+                p.color = ringColors[i]
                 val r = s * (.25f + .096f*i + .02f*pulse)
                 c.drawArc(w*.5f-r,mid-r,w*.5f+r,mid+r, 204f - i*40f + phase*(if (i==1) -1f else 1f),
                     210f + i*20f + pulse*23f, false,p)

@@ -1,5 +1,6 @@
 package com.mek.carmusic
 
+import android.content.Context
 import android.graphics.Canvas
 
 /**
@@ -69,15 +70,17 @@ internal interface SpectrumRenderer {
 }
 
 internal object SpectrumRenderers {
-    fun create(style: SpectrumStyle): SpectrumRenderer = when (style) {
-        SpectrumStyle.THEME -> AuroraTideRenderer()
+    fun create(style: SpectrumStyle, context: Context? = null, preview: Boolean = false): SpectrumRenderer = when (style) {
+        SpectrumStyle.BLADE_FIELD -> BladeFieldRenderer(context?.let { BladeArt.sky(it, preview) })
+        SpectrumStyle.SPRING -> SpringRenderer()
+        SpectrumStyle.SUMMER -> SummerRenderer()
+        SpectrumStyle.AUTUMN -> AutumnRenderer()
+        SpectrumStyle.WINTER -> WinterRenderer()
         SpectrumStyle.LED_EQUALIZER -> LedEqualizerRenderer()
         SpectrumStyle.RADIAL_CORONA -> RadialCoronaRenderer()
         SpectrumStyle.SIDE_COLUMNS -> SideColumnsRenderer()
-        SpectrumStyle.PHOSPHOR_SCOPE -> PhosphorScopeRenderer()
         SpectrumStyle.STARDUST -> StardustRenderer()
         SpectrumStyle.TIME_TUNNEL -> TimeTunnelRenderer()
-        SpectrumStyle.SPECTRUM_RIBBON -> SpectrumRibbonRenderer()
         SpectrumStyle.BEAT_GRID -> BeatGridRenderer()
         SpectrumStyle.LYRA_DYNAMIC -> LyraDynamicRenderer()
         SpectrumStyle.LYRA_POP -> LyraPopRenderer()

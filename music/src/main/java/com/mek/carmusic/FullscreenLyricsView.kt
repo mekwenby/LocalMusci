@@ -319,7 +319,8 @@ class FullscreenLyricsView @JvmOverloads constructor(
             if (index >= 0) onActiveLineChanged?.invoke(index)
             adapter?.notifyDataSetChanged(); pendingCenter = true
         }
-        if (!touching && followAfter <= SystemClock.uptimeMillis() && pendingCenter) centerCurrent(!jumped)
+        // Paused seeks and offset edits can reverse before the previous smooth scroll finishes.
+        if (!touching && followAfter <= SystemClock.uptimeMillis() && pendingCenter) centerCurrent(playing && !jumped)
     }
 
     /**

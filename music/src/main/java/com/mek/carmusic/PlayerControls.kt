@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.TextUtils
@@ -23,6 +25,7 @@ internal class PlayerTimeline(
 ) : SeekBar(context) {
     private val unit = scale * resources.displayMetrics.density
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var ember: LinearGradient? = null
     private var pressedAt = 0L
     private var from = 0f
     private var target = 0f
@@ -42,6 +45,14 @@ internal class PlayerTimeline(
         background = null
         val inset = (unit * 12).roundToInt()
         setPadding(inset, 0, inset, 0)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (style == MusicTheme.BLADE_WORLD && w > paddingLeft + paddingRight) {
+            ember = LinearGradient(paddingLeft.toFloat(), 0f, (w - paddingRight).toFloat(), 0f,
+                0xFFCC351F.toInt(), 0xFFFFBD64.toInt(), Shader.TileMode.CLAMP)
+        }
     }
 
     fun highlight(active: Boolean) {
@@ -90,7 +101,15 @@ internal class PlayerTimeline(
         canvas.drawRoundRect(a, y - r, b, y + r, r, r, ink)
         if (!isEnabled) return
         ink.color = accent
+        ink.shader = ember
         canvas.drawRoundRect(a, y - r, x, y + r, r, r, ink)
+        ink.shader = null
+        if (ember != null) {
+            canvas.drawCircle(x, y, unit * (8f + growth * 3f), ink)
+            ink.color = 0xFFFFE3AC.toInt()
+            canvas.drawCircle(x, y, unit * (4.3f + growth * 2f), ink)
+            return
+        }
         if (growth > 0f) {
             ink.alpha = (growth * 52).toInt()
             canvas.drawCircle(x, y, unit * 16, ink)

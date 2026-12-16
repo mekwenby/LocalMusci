@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -14,10 +15,13 @@ import kotlin.math.sin
 
 @RunWith(AndroidJUnit4::class)
 class SpectrumRendererDeviceTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val styles = listOf(
-        SpectrumStyle.THEME,
+        SpectrumStyle.SPRING,
         SpectrumStyle.BEAT_GRID,
-        SpectrumStyle.SPECTRUM_RIBBON,
+        SpectrumStyle.SUMMER,
+        SpectrumStyle.AUTUMN,
+        SpectrumStyle.WINTER,
         SpectrumStyle.SIDE_COLUMNS,
     )
     private val thumbnail = Surface(192, 120, preview = true)
@@ -26,7 +30,7 @@ class SpectrumRendererDeviceTest {
     @Test fun allRenderersAdjustQualityDuringPlayback() {
         val surface = Surface(480, 640)
         for (style in SpectrumStyle.entries) {
-            val renderer = SpectrumRenderers.create(style)
+            val renderer = SpectrumRenderers.create(style, context)
             val frame = newFrame(style, surface)
             prepare(renderer, surface, frame)
             for (detail in intArrayOf(2, 0, 1, 2)) {
@@ -37,39 +41,77 @@ class SpectrumRendererDeviceTest {
         }
     }
 
-    @Test fun themeRespondsToOnsetsMotionAndSpectrumOnlyWithSteadyBands() {
+    @Test fun bladeFieldReactsToBeatsExpandsAndFreezesWhenPaused() {
+        val style = SpectrumStyle.BLADE_FIELD
+        val frame = newFrame(style, fullscreen).apply {
+            level = .35f
+            bass = .55f
+            anchorVisible = true
+            anchorCenterY = height * .42f
+            anchorTop = height * .38f
+            anchorBottom = height * .46f
+            lyricsBottom = height * .72f
+        }
+        val renderer = SpectrumRenderers.create(style, context)
+        prepare(renderer, fullscreen, frame)
+        val steady = draw(renderer, fullscreen, frame)
+        assertDrawn("Blade field", steady)
+        frame.audioPulse = 1f
+        frame.beatEnv = 1f
+        val hit = draw(renderer, fullscreen, frame)
+        assertVisibleChange("Blade field beat", steady, hit)
+        frame.animMs += 100
+        val moving = draw(renderer, fullscreen, frame)
+        assertVisibleChange("Blade field motion", hit, moving)
+        frame.spectrumOnly = true
+        val expanded = draw(renderer, fullscreen, frame)
+        assertVisibleChange("Blade field solo layout", moving, expanded)
+        frame.playing = false
+        val paused = draw(renderer, fullscreen, frame)
+        assertVisibleChange("Blade field pause", expanded, paused)
+        frame.animMs += 100
+        frame.audioPulse = 0f
+        frame.beatEnv = 0f
+        frame.setBands(FloatArray(BAND_COUNT))
+        assertArrayEquals("Paused blade field reacted to stale input", paused, draw(renderer, fullscreen, frame))
+        val preview = newFrame(style, thumbnail)
+        prepare(renderer, thumbnail, preview)
+        assertDrawn("Blade field preview", draw(renderer, thumbnail, preview))
+    }
+
+    @Test fun springRespondsToOnsetsMotionAndSpectrumOnlyWithSteadyBands() {
         val surface = Surface(960, 540)
-        val frame = newFrame(SpectrumStyle.THEME, surface).apply {
+        val frame = newFrame(SpectrumStyle.SPRING, surface).apply {
             level = .35f
             bass = .55f
             audioPulse = 0f
             spectrumOnly = false
         }
-        val renderer = SpectrumRenderers.create(SpectrumStyle.THEME)
+        val renderer = SpectrumRenderers.create(SpectrumStyle.SPRING, context)
         prepare(renderer, surface, frame)
         val steady = draw(renderer, surface, frame)
 
         frame.audioPulse = 1f
-        assertVisibleChange("Theme onset", steady, draw(renderer, surface, frame))
+        assertVisibleChange("Spring onset", steady, draw(renderer, surface, frame))
         frame.audioPulse = 0f
-        frame.animMs += 1_500L
+        frame.animMs += 100L
         val drifting = draw(renderer, surface, frame)
-        assertVisibleChange("Theme motion between onsets", steady, drifting)
+        assertVisibleChange("Spring motion between onsets", steady, drifting)
 
         frame.spectrumOnly = true
         val expanded = draw(renderer, surface, frame)
-        assertVisibleChange("Theme spectrum-only layout", drifting, expanded)
+        assertVisibleChange("Spring spectrum-only layout", drifting, expanded)
         frame.playing = false
         val paused = draw(renderer, surface, frame)
-        assertVisibleChange("Theme spectrum-only pause", expanded, paused)
+        assertVisibleChange("Spring spectrum-only pause", expanded, paused)
         frame.audioPulse = 1f
-        assertArrayEquals("Paused theme reacted to a stale onset", paused, draw(renderer, surface, frame))
+        assertArrayEquals("Paused spring reacted to a stale onset", paused, draw(renderer, surface, frame))
     }
 
     @Test fun playingWithoutSignalIgnoresSyntheticBandsButRespondsToMeasuredBands() {
         forEachSurface { style, surface ->
             val frame = newFrame(style, surface)
-            val renderer = SpectrumRenderers.create(style)
+            val renderer = SpectrumRenderers.create(style, context)
             prepare(renderer, surface, frame)
 
             // Keep playback, clock and other inputs fixed while changing the analyzer's bands.
@@ -90,7 +132,7 @@ class SpectrumRendererDeviceTest {
     @Test fun freshSilenceAndPauseDoNotDrawStaleSignal() {
         forEachSurface { style, surface ->
             val frame = newFrame(style, surface)
-            val renderer = SpectrumRenderers.create(style)
+            val renderer = SpectrumRenderers.create(style, context)
             frame.level = .55f
             frame.bass = .65f
             frame.beatEnv = .85f
@@ -118,7 +160,7 @@ class SpectrumRendererDeviceTest {
     @Test fun emptyShortAndNonFiniteAudioDataCanBeDrawn() {
         forEachSurface { style, surface ->
             val frame = newFrame(style, surface)
-            val renderer = SpectrumRenderers.create(style)
+            val renderer = SpectrumRenderers.create(style, context)
             prepare(renderer, surface, frame)
 
             frame.setBands(floatArrayOf())
@@ -162,10 +204,10 @@ class SpectrumRendererDeviceTest {
 
     @Test fun reusedRendererRebuildsItsDrawingWhenResized() {
         for (style in styles) {
-            val reused = SpectrumRenderers.create(style)
+            val reused = SpectrumRenderers.create(style, context)
             for (surface in listOf(thumbnail, fullscreen, Surface(540, 800), thumbnail)) {
                 val frame = newFrame(style, surface)
-                val fresh = SpectrumRenderers.create(style)
+                val fresh = SpectrumRenderers.create(style, context)
                 prepare(reused, surface, frame)
                 prepare(fresh, surface, frame)
 
@@ -191,7 +233,7 @@ class SpectrumRendererDeviceTest {
         width = surface.width.toFloat()
         height = surface.height.toFloat()
         density = 2.25f
-        palette = style.ledPalette(MusicTheme.MINIMAL)
+        palette = style.fixedPalette
         playing = true
         hasSignal = true
         timeMs = 1_200L

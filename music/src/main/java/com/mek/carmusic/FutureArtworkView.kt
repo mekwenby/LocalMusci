@@ -35,6 +35,7 @@ internal class FutureArtworkView(
         MusicTheme.CITY -> CyberCityArtwork(context)
         MusicTheme.ORBITAL -> OrbitalArtwork(context, mode)
         MusicTheme.TRAILS -> NeonTrailsArtwork(color)
+        MusicTheme.BLADE_WORLD -> BladePulseArtwork()
         else -> error("Unsupported artwork")
     }
     private val clockFace = theme == MusicTheme.ORBITAL && mode == OrbitalMode.CLOCK
@@ -158,14 +159,15 @@ internal class FutureArtworkView(
             onFrame?.invoke(frame)
             return
         }
-        val stereo = theme == MusicTheme.ORBITAL && playing &&
-            SystemClock.elapsedRealtime() - SpectrumAudioTap.lastWriteMs < 300L
-        fun meter(old: Float, rms: Float): Float {
-            val next = if (stereo) sqrt(rms * 2.9f).coerceIn(0f, 1f) else 0f
-            return old + (next - old) * (1f - exp(-frame.deltaSec / if (old < next) .037f else .13f))
+        if (theme == MusicTheme.ORBITAL) {
+            val stereo = playing && SystemClock.elapsedRealtime() - SpectrumAudioTap.lastWriteMs < 300L
+            fun meter(old: Float, rms: Float): Float {
+                val next = if (stereo) sqrt(rms * 2.9f).coerceIn(0f, 1f) else 0f
+                return old + (next - old) * (1f - exp(-frame.deltaSec / if (old < next) .037f else .13f))
+            }
+            frame.leftLevel = meter(frame.leftLevel, SpectrumAudioTap.leftLevel)
+            frame.rightLevel = meter(frame.rightLevel, SpectrumAudioTap.rightLevel)
         }
-        frame.leftLevel = meter(frame.leftLevel, SpectrumAudioTap.leftLevel)
-        frame.rightLevel = meter(frame.rightLevel, SpectrumAudioTap.rightLevel)
         if (frame.hasSignal || !playing) motion.advance(frame.bands, frame.bass, worker.pulse, frame.deltaSec)
         else motion.reset()
         frame.audioPulse = motion.audioPulse

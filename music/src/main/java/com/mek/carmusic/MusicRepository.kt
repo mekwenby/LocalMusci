@@ -44,6 +44,8 @@ class MusicRepository(context: Context) {
     private val lyricsDir = File(app.filesDir, "lyrics").apply { mkdirs() }
     private val remotePrefs = app.getSharedPreferences(RemoteLibrary.TOKEN_PREFS, Context.MODE_PRIVATE)
     private val remoteClient = RemoteIndexClient()
+    private val lyricLoader = LyricLoader(Executors.newFixedThreadPool(2) { Thread(it, "localmusic-lyrics") }, ::readLyrics)
+    private val metaCleanupPending = AtomicBoolean()
     private data class RemoteAuthEntry(val indexUrl: String, val token: String)
     @Volatile private var remoteAuthEntries: List<RemoteAuthEntry> = emptyList()
     private val audioMimeTypes = mapOf("mp3" to "audio/mpeg", "m4a" to "audio/mp4", "aac" to "audio/aac", "flac" to "audio/flac", "wav" to "audio/wav", "ogg" to "audio/ogg")
@@ -401,8 +403,19 @@ class MusicRepository(context: Context) {
         } catch (_: Exception) { SavedQueue() }
     }
 
-    /** Call from an IO thread. Same-directory LRC has precedence, including plain text. */
-    fun loadLyrics(track: Track): Lyrics {
+    internal fun requestLyrics(track: Track) = lyricLoader.request(track)
+
+    /** Synchronous callers, including the preloader, must already be on an IO thread. */
+    fun loadLyrics(track: Track): Lyrics = lyricLoader.load(track)
+
+    internal fun prefetchLyrics(track: Track) {
+        if (!track.lyricsUri.isNullOrBlank() && resolveTrack(track.id)?.lyricKey == track.lyricKey) {
+            loadLyrics(track)
+        }
+    }
+
+    /** Same-directory LRC has precedence, including plain text. */
+    private fun readLyrics(track: Track): Lyrics {
         if (!track.available) return Lyrics()
         if (RemoteLibrary.isRemoteTrack(track)) return loadRemoteLyrics(track)
         if (track.lyricsUri != null) try {
@@ -451,36 +464,36 @@ class MusicRepository(context: Context) {
             try {
                 val parsed = LyricsReader.parse(cache.readBytes())
                 if (parsed.synced || parsed.plainText.isNotBlank()) {
-                    cache.setLastModified(System.currentTimeMillis())
+                    runCatching { cache.setLastModified(System.currentTimeMillis()) }
                     return parsed
                 }
             } catch (_: Exception) { /* Refetch a broken cache entry. */ }
-            cache.delete()
         }
         val result = remoteClient.fetchResource(lyricsUrl, remoteTokenForUrl(lyricsUrl),
             RemoteLibrary.MAX_LYRICS_BYTES, allowLocalHttp = BuildConfig.DEBUG)
         if (result !is RemoteFetchResult.Success) return Lyrics()
-        return try {
-            val parsed = LyricsReader.parse(result.data)
-            if (parsed.synced || parsed.plainText.isNotBlank()) {
-                writeBytesAtomic(cache, result.data)
-                enforceRemoteMetaCacheLimit()
-                parsed
-            } else Lyrics()
-        } catch (_: Exception) { Lyrics() }
+        val parsed = LyricsReader.parse(result.data)
+        if (!parsed.synced && parsed.plainText.isBlank()) return Lyrics()
+        try {
+            writeRemoteLyrics(track, cache, result.data)
+        } catch (_: Exception) {
+            // A full or read-only cache must not hide lyrics we already have.
+        }
+        return parsed
     }
 
     private fun remoteLyricFile(identity: String): File =
         File(lyricsDir, RemoteLibrary.sha256Hex(identity) + ".lrc")
 
-    private fun writeBytesAtomic(target: File, data: ByteArray) {
+    private fun writeRemoteLyrics(track: Track, target: File, data: ByteArray) {
         val temp = File(target.parentFile, "${target.name}-${Thread.currentThread().id}.tmp")
         try {
             temp.writeBytes(data)
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+            synchronized(lock) {
+                // The index may have changed during the GET. Never replace a newer version's LRC.
+                if (resolveTrack(track.id)?.lyricKey != track.lyricKey || !temp.renameTo(target)) return
             }
+            scheduleRemoteMetaCleanup()
         } finally {
             if (temp.exists()) temp.delete()
         }
@@ -575,7 +588,9 @@ class MusicRepository(context: Context) {
                     val trackId: Long
                     if (existing != null) {
                         trackId = existing.first
-                        if (existing.third != item.updatedAt) staleLyrics.add(remoteLyricFile(identity))
+                        if (existing.third != item.updatedAt || resolveTrack(trackId)?.lyricsUri != item.lyricsUrl) {
+                            staleLyrics.add(remoteLyricFile(identity))
+                        }
                         db.update("tracks", values, "id = ?", arrayOf(trackId.toString()))
                     } else {
                         values.put("added_at", System.currentTimeMillis())
@@ -602,9 +617,10 @@ class MusicRepository(context: Context) {
                 }, "id = ?", arrayOf(id.toString()))
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
+            // Invalidation and publication use the same lock as the lyric cache commit.
+            staleLyrics.forEach { runCatching { it.delete() } }
+            publish()
         }
-        staleLyrics.forEach { runCatching { it.delete() } }
-        publish()
 
         val total = pendingCovers.size
         var done = 0
@@ -631,7 +647,7 @@ class MusicRepository(context: Context) {
                 publish()
             }
         }
-        if (total > 0) enforceRemoteMetaCacheLimit()
+        if (total > 0) scheduleRemoteMetaCleanup()
         synchronized(lock) {
             ensureCurrent(id, job)
             database.writableDatabase.update("sources", ContentValues().apply {
@@ -650,42 +666,64 @@ class MusicRepository(context: Context) {
         return saveCover(result.data, identity)
     }
 
-    private data class RemoteCacheEntry(val file: File, val trackId: Long, val cover: Boolean, val playlist: Boolean)
+    private class RemoteCacheEntry(val file: File, val coverTrackId: Long? = null, val playlist: Boolean = false) {
+        fun lastAccess() = if (coverTrackId != null) MusicArtworkProvider.lastAccess(file) else file.lastModified()
+    }
 
-    /** Keeps remote cover/LRC files within the shared 16 MB metadata-cache budget. */
+    /** Batch bursts of lyric/cover writes. Neither parsing nor playback waits for the library scan. */
+    private fun scheduleRemoteMetaCleanup() {
+        if (!metaCleanupPending.compareAndSet(false, true)) return
+        main.postDelayed({
+            io.execute {
+                metaCleanupPending.set(false)
+                try { enforceRemoteMetaCacheLimit() } catch (_: Exception) {
+                    // Best-effort housekeeping. The next successful write will retry.
+                }
+            }
+        }, 1_000)
+    }
+
+    /** Keeps remote cover/LRC files within the shared metadata-cache budget. */
     private fun enforceRemoteMetaCacheLimit() {
-        val changedTracks = mutableSetOf<Long>()
-        synchronized(lock) {
+        val entries = mutableListOf<RemoteCacheEntry>()
+        val coverRoot = coverDir.canonicalFile
+        val covers = synchronized(lock) {
             val db = database.readableDatabase
             val playlistIds = db.rawQuery("SELECT DISTINCT track_id FROM playlist_tracks", null).use { c ->
                 buildSet { while (c.moveToNext()) add(c.getLong(0)) }
             }
-            val entries = mutableListOf<RemoteCacheEntry>()
-            db.rawQuery("SELECT id, identity, cover_path FROM tracks WHERE identity LIKE 'remote:%'", null).use { c ->
-                while (c.moveToNext()) {
-                    val trackId = c.getLong(0)
-                    val identity = c.getString(1)
-                    if (!c.isNull(2)) {
-                        val cover = runCatching { File(c.getString(2)).canonicalFile }.getOrNull()
-                        if (cover != null && cover.parentFile == coverDir.canonicalFile && cover.isFile) {
-                            entries.add(RemoteCacheEntry(cover, trackId, true, trackId in playlistIds))
-                        }
+            db.rawQuery("SELECT id, cover_path FROM tracks WHERE identity LIKE 'remote:%' AND cover_path IS NOT NULL", null).use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        add(RemoteCacheEntry(File(c.getString(1)), id, id in playlistIds))
                     }
-                    val lyric = remoteLyricFile(identity)
-                    if (lyric.isFile) entries.add(RemoteCacheEntry(lyric, trackId, false, false))
                 }
             }
-            var total = entries.sumOf { it.file.length() }
-            if (total <= RemoteMediaCache.META_MAX_BYTES) return@synchronized
-            val candidates = entries.sortedWith(
-                compareBy<RemoteCacheEntry> { if (it.cover && it.playlist) 1 else 0 }.thenBy { it.file.lastModified() }
-            )
+        }
+        // File enumeration and sorting must not hold up a lyric commit or a queue save.
+        covers.filterTo(entries) {
+            val file = runCatching { it.file.canonicalFile }.getOrNull()
+            file != null && file.parentFile == coverRoot && file.isFile
+        }
+        val lyricName = Regex("[a-f0-9]{64}\\.lrc")
+        for (file in lyricsDir.listFiles().orEmpty()) {
+            if (file.name.matches(lyricName) && file.isFile) entries.add(RemoteCacheEntry(file))
+        }
+        var total = entries.sumOf { it.file.length() }
+        if (total <= RemoteMediaCache.META_MAX_BYTES) return
+        // Snapshot access times so playback and prefetch cannot change the order mid-sort.
+        val access = entries.associateWith { it.lastAccess() }
+        val candidates = entries.sortedWith(compareBy<RemoteCacheEntry> { it.playlist }.thenBy { access[it] })
+        val changedTracks = mutableSetOf<Long>()
+        synchronized(lock) {
             for (entry in candidates) {
                 if (total <= RemoteMediaCache.META_MAX_BYTES) break
+                if (entry.lastAccess() != access[entry]) continue
                 val size = entry.file.length()
                 if (entry.file.delete()) {
                     total -= size
-                    if (entry.cover) changedTracks.add(entry.trackId)
+                    entry.coverTrackId?.let(changedTracks::add)
                 }
             }
             if (changedTracks.isNotEmpty()) {
@@ -928,9 +966,8 @@ class MusicRepository(context: Context) {
         val target = File(coverDir, "$hash.jpg")
         val temporary = File(coverDir, "$hash-${Thread.currentThread().id}.tmp")
         return try {
-            temporary.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-            if (!temporary.renameTo(target)) { temporary.copyTo(target, overwrite = true); temporary.delete() }
-            target.absolutePath
+            if (!temporary.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }) return null
+            if (MusicArtworkProvider.publishCover(temporary, target)) target.absolutePath else null
         } finally { bitmap.recycle(); temporary.delete() }
     }
 
@@ -1109,7 +1146,8 @@ class MusicRepository(context: Context) {
                     c.getLong(c.getColumnIndexOrThrow("duration")), string("file_name")!!, string("uri") ?: "",
                     sourceLabel, c.getInt(c.getColumnIndexOrThrow("active")) == 1 && c.getInt(c.getColumnIndexOrThrow("source_available")) == 1,
                     string("cover_path"), string("lyrics_uri"), string("mime") ?: "",
-                    c.getLong(c.getColumnIndexOrThrow("added_at")), c.getLong(c.getColumnIndexOrThrow("play_count")))
+                    c.getLong(c.getColumnIndexOrThrow("added_at")), c.getLong(c.getColumnIndexOrThrow("play_count")),
+                    c.getLong(c.getColumnIndexOrThrow("modified")))
             }
         }
         return unique.values.toList()

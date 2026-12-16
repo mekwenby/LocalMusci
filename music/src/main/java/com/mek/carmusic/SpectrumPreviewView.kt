@@ -15,7 +15,7 @@ class SpectrumPreviewView(
 ) : View(context) {
     private val bandCount = 48
     private val frame = SpectrumFrame()
-    private val renderer = SpectrumRenderers.create(style)
+    private val renderer = SpectrumRenderers.create(style, context, preview = true)
     private val density = resources.displayMetrics.density
 
     init {

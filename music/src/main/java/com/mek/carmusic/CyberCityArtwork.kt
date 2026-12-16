@@ -12,7 +12,6 @@ import android.graphics.RectF
 import android.graphics.Shader
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -96,8 +95,9 @@ internal class CyberCityArtwork(context: Context) : FutureArtwork {
     override fun resize(w: Int, h: Int) {
         width = w.toFloat()
         height = h.toFloat()
-        // Keep the setting sun circular and preserve both platform edges in wide previews.
-        scale = min(width / WIDTH, height / 810f)
+        // Cover the entire toolbar and skyline. The city, tracks and train share one
+        // uniform crop so the setting sun stays round and the train stays on its rails.
+        scale = max(width / WIDTH, height / HEIGHT)
     }
 
     override fun changeTrack() {

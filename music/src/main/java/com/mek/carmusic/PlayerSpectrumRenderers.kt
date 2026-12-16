@@ -358,86 +358,6 @@ internal class SideColumnsRenderer : SpectrumRenderer {
     }
 }
 
-/** Prismatic fans. The two sets of fibers share a moving focus on their respective side. */
-internal class SpectrumRibbonRenderer : SpectrumRenderer {
-    private val s = PlayerSpectrumSurface()
-    private val beam = Array(2) { stroke() }
-    private val flare = Array(2) { Light() }
-    private val filament = Path()
-    private val core = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    override fun onSizeChanged(frame: SpectrumFrame) {
-        if (!s.resize(frame)) return
-        val p = frame.palette
-        for (side in 0..1) {
-            val tint = if (side == 0) p.secondary else p.hot
-            flare[side].color(tint)
-            beam[side].shader = LinearGradient(
-                0f, 0f, s.w, 0f,
-                intArrayOf(tint, blend(tint, Color.WHITE, .4f), p.accent, tint, withAlpha(tint, 0)),
-                floatArrayOf(0f, .15f, .36f, .68f, 1f), Shader.TileMode.CLAMP,
-            )
-        }
-        core.color = p.text
-    }
-
-    override fun draw(canvas: Canvas, frame: SpectrumFrame) {
-        if (!s.begin(canvas, frame)) return
-        val w = s.w
-        val h = s.span
-        val count = if (s.mini) 9 else spectrumCount(s.detail, 20, 13, 8)
-        for (side in 0..1) {
-            canvas.save()
-            canvas.translate(if (side == 0) 0f else w, s.top)
-            if (side == 1) canvas.scale(-1f, 1f)
-            val t = s.seconds * .73f + side * 2.6f
-            val strength = s.band(side, 2)
-            val x = w * (if (s.open) .26f + .09f * sin(t) + .09f * strength
-                else .105f + .036f * sin(t) + .04f * strength)
-            val y = h * ((if (s.open) .46f else .57f) + .17f * cos(t) - .065f * s.bass)
-            val glow = flare[side]
-            val paint = beam[side]
-            glow.draw(canvas, x, y, .24f * w, .36f * h, 82f + 42f * strength)
-            for (i in 0 until count) {
-                val u = i / (count - 1f)
-                val level = s.band(i * 2 + side, count * 2)
-                val bend = sin(t * 1.55f + u * 5f)
-                val start = (.03f + .37f * u + .07f * bend) * h
-                val end = if (s.open) .37f + .53f * u else .87f + .085f * u
-                val spread = (.22f + .56f * u + .19f * level) * w
-                val drop = (.08f + .47f * (1f - u) - .18f * level + .08f * bend) * h
-                // The incoming and outgoing tangents meet at the focus, like a bundle of fibers.
-                filament.rewind()
-                filament.moveTo(-.04f * w, start)
-                filament.cubicTo(
-                    x * (1.9f - u) + level * w * .1f, -.04f * h + start * .65f,
-                    x - .09f * w * (1f - u), y - drop * .5f, x, y,
-                )
-                filament.cubicTo(
-                    x + .18f * w * (1f - u), y + drop,
-                    spread, h * (end - .19f * u + .12f * bend - .15f * level),
-                    w, end * h,
-                )
-                val rim = i == 0 || i == count - 1
-                val brightness = (if (rim) 136f else 42f) + s.power * 49f + level * 102f
-                if ((rim && s.detail > 0) || (s.detail == 2 && i % 4 == 1)) {
-                    paint.strokeWidth = s.unit * (8f + 9f * level)
-                    paint.alpha = (brightness * .14f).toInt()
-                    canvas.drawPath(filament, paint)
-                }
-                paint.strokeWidth = s.unit * ((if (rim) 1.3f else .62f) + .94f * level)
-                paint.alpha = brightness.toInt().coerceAtMost(255)
-                canvas.drawPath(filament, paint)
-            }
-            val radius = s.unit * (1.7f + 1.4f * strength + 2.1f * s.hit)
-            glow.draw(canvas, x, y, radius * 34f, radius * 1.4f, 230f)
-            if (s.detail > 0) glow.draw(canvas, x, y, radius * 1.5f, radius * 14f, 185f)
-            canvas.drawCircle(x, y, radius, core)
-            canvas.restore()
-        }
-    }
-}
-
 /** Each ridge is an actual time slice of the spectrum, moving out from the sunset. */
 internal class BeatGridRenderer : SpectrumRenderer {
     private val s = PlayerSpectrumSurface()
@@ -446,8 +366,11 @@ internal class BeatGridRenderer : SpectrumRenderer {
     private val rim = stroke()
     private val mesh = stroke()
     private val ridge = Path()
-    private val guides = Path()
-    private val history = Array(18) { FloatArray(25) }
+    private val history = Array(15) { FloatArray(25) }
+    private val guides = FloatArray(history.size * history[0].size * 4)
+    private val position = FloatArray(history[0].size)
+    private val sine = FloatArray(history[0].size)
+    private val cosine = FloatArray(history[0].size)
     private val lastY = FloatArray(history[0].size)
     private var cursor = 0
     private var lastSlice = -1L
@@ -468,6 +391,12 @@ internal class BeatGridRenderer : SpectrumRenderer {
         mesh.color = withAlpha(p.secondary, 94)
         mesh.strokeWidth = .75f * s.unit
         count = if (s.mini) 13 else history[0].size
+        for (j in 0 until count) {
+            val u = 2f * j / (count - 1) - 1f
+            position[j] = u
+            sine[j] = sin(10f * u)
+            cosine[j] = cos(10f * u)
+        }
         rows = if (s.mini) 8 else history.size
         lastSlice = -1L
     }
@@ -518,7 +447,7 @@ internal class BeatGridRenderer : SpectrumRenderer {
         record(frame.animMs)
         val slide = if (s.moving) (frame.animMs % SLICE_MS) / SLICE_MS.toFloat() else 0f
         var previousHalf = 0f
-        guides.rewind()
+        var guideLength = 0
         // Keep all time slices for an immediate quality switch, draw fewer ridges and guides.
         val rowStride = if (s.mini) 1 else spectrumCount(s.detail, 1, 2, 3)
         val guideStride = spectrumCount(s.detail, 1, 2, 4)
@@ -528,18 +457,22 @@ internal class BeatGridRenderer : SpectrumRenderer {
             val half = cx * (.78f + .72f * perspective)
             val base = horizon + depth * perspective
             val row = history[(cursor + rows - i) % rows]
+            val phaseSin = sin(z * 5.2f)
+            val phaseCos = cos(z * 5.2f)
             ridge.rewind()
             for (j in 0 until count) {
-                val u = 2f * j / (count - 1) - 1f
+                val u = position[j]
                 val x = cx + u * half
                 val slope = abs(u)
-                val hill = .5f + .5f * sin(10f * u + z * 5.2f)
+                val hill = .5f + .5f * (sine[j] * phaseCos + cosine[j] * phaseSin)
                 val relief = slope * (.22f + .22f * hill) + (.22f + .73f * slope) * row[j]
                 val y = base - depth * (.30f + .23f * z) * relief
                 if (j == 0) ridge.moveTo(x, y) else ridge.lineTo(x, y)
                 if (i != 0 && j % guideStride == 0) {
-                    guides.moveTo(cx + u * previousHalf, lastY[j])
-                    guides.lineTo(x, y)
+                    guides[guideLength++] = cx + u * previousHalf
+                    guides[guideLength++] = lastY[j]
+                    guides[guideLength++] = x
+                    guides[guideLength++] = y
                 }
                 lastY[j] = y
             }
@@ -548,7 +481,7 @@ internal class BeatGridRenderer : SpectrumRenderer {
             rim.strokeWidth = s.unit * (.64f + .99f * z)
             canvas.drawPath(ridge, rim)
         }
-        canvas.drawPath(guides, mesh)
+        canvas.drawLines(guides, 0, guideLength, mesh)
     }
 
     private companion object {

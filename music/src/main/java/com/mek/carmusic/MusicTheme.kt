@@ -32,12 +32,20 @@ enum class MusicTheme(
     ORBITAL("星舰仪表", "金属舷窗 · 琥珀背光", c("#0B0D10"), c("#1C2024"), c("#F5F7F8"), c("#B9C2C9"), c("#FF862E"), c("#FFB461"),
         flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE),
     TRAILS("霓虹光轨", "光纤双环 · 六色光谱", c("#050B0C"), c("#111C1C"), c("#F5FDFA"), c("#AEC3C2"), c("#ADFF68"), c("#5DE7DF"),
+        flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE),
+    BLADE_WORLD("无限剑制", "赤铜暮色 · 无尽剑丘", c("#100E12"), c("#25191B"), c("#FFF1DF"), c("#C5AC9D"), c("#FF6038"), c("#E7A45D"),
         flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE);
+
+    internal val artworkBehindHeader get() = this == CITY || this == BLADE_WORLD
+    internal val spectrumKey get() = if (this == BLADE_WORLD) "blade_world_spectrum_style" else "spectrum_style"
+    internal fun spectrumSelection(saved: String?) = if (this == BLADE_WORLD)
+        SpectrumStyle.entries.firstOrNull { it.name == saved } ?: SpectrumStyle.BLADE_FIELD
+    else SpectrumStyle.fromPersisted(saved)
 
     val cardRadiusDp: Int get() = when (this) {
         AURORA -> 21
         CASSETTE, RETRO -> 13
-        CITY, ORBITAL -> 9
+        CITY, ORBITAL, BLADE_WORLD -> 9
         TRAILS -> 23
         else -> 17
     }
@@ -45,7 +53,7 @@ enum class MusicTheme(
     val navPillRadiusDp: Int get() = if (flatChrome) 14 else 12
     val outline: Int get() = if (this == CASSETTE) c("#D8C4AC") else blend(panel, muted, .23f)
     val accentText: Int get() = when (this) {
-        MINIMAL, AURORA, RETRO, ORBITAL, TRAILS -> background
+        MINIMAL, AURORA, RETRO, ORBITAL, TRAILS, BLADE_WORLD -> background
         else -> Color.WHITE
     }
     val playerText: Int get() = if (this == APPLE_MUSIC) Color.WHITE else text
@@ -102,6 +110,8 @@ enum class MusicTheme(
         }
     }
     fun backdrop() = when (this) {
+        BLADE_WORLD -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(c("#381C19"), c("#191116"), background, c("#21151A")))
         CITY -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
             intArrayOf(c("#101D34"), c("#110E20"), c("#080A14"), c("#180F20")))
         ORBITAL -> GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(c("#191C20"), background))

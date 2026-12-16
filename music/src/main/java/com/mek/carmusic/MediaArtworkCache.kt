@@ -3,12 +3,12 @@ package com.mek.carmusic
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /** Decodes only requested current-track covers off the player thread; metadata stays bounded. */
@@ -17,24 +17,27 @@ internal class MediaArtworkCache(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     // At most eight thumbnails, each at most 128 KiB; an empty array remembers invalid artwork.
-    private val cache = LruCache<String, ByteArray>(8)
-    private val pending = ConcurrentHashMap.newKeySet<String>()
+    private val cache = LruCache<Uri, ByteArray>(8)
+    // Requests, completions and close all run on the player's main looper.
+    private val pending = mutableSetOf<Uri>()
     @Volatile private var closed = false
 
-    fun cachedData(track: Track): ByteArray? = MusicArtworkProvider.coverFile(app, track)?.let { file ->
-        cache.get(key(file))?.takeIf { it.isNotEmpty() }
-    }
+    fun cachedData(uri: Uri?): ByteArray? = uri?.let { cache.get(it)?.takeIf(ByteArray::isNotEmpty) }
 
-    fun load(track: Track, ready: () -> Unit) {
-        if (closed) return
+    fun load(track: Track, uri: Uri, ready: (ByteArray) -> Unit) {
+        if (closed || uri in pending) return
         val file = MusicArtworkProvider.coverFile(app, track) ?: return
-        val cacheKey = key(file)
-        if (cache.get(cacheKey) != null || !pending.add(cacheKey)) return
+        MusicArtworkProvider.recordAccess(file)
+        if (cache.get(uri) != null || MusicArtworkProvider.versionedUri(app, track.id, file) != uri) return
+        pending.add(uri)
         worker.execute {
             val data = try { thumbnail(file) } catch (_: Exception) { null }
-            if (!closed) cache.put(cacheKey, data ?: byteArrayOf())
-            pending.remove(cacheKey)
-            if (!closed && data != null) main.post { if (!closed) ready() }
+            if (!closed) main.post {
+                pending.remove(uri)
+                if (closed || MusicArtworkProvider.artworkUri(app, track) != uri) return@post
+                cache.put(uri, data ?: byteArrayOf())
+                if (data != null) ready(data)
+            }
         }
     }
 
@@ -46,8 +49,6 @@ internal class MediaArtworkCache(context: Context) {
         cache.evictAll()
     }
 
-    private fun key(file: File): String = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
-
     private fun thumbnail(file: File): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -58,12 +59,16 @@ internal class MediaArtworkCache(context: Context) {
         try {
             for (quality in intArrayOf(88, 70, 50)) {
                 val bytes = ByteArrayOutputStream().use { output ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) return null
                     output.toByteArray()
                 }
-                if (bytes.size <= 128 * 1024) return bytes
+                if (bytes.size in 1..MAX_THUMBNAIL_BYTES) return bytes
             }
             return null
         } finally { bitmap.recycle() }
+    }
+
+    companion object {
+        const val MAX_THUMBNAIL_BYTES = 128 * 1024
     }
 }

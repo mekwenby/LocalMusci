@@ -21,6 +21,7 @@ import kotlin.math.sqrt
 internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
     private companion object {
         const val N = 144
+        const val MAX_STEPS = N / 2
         const val PITCH = .48f
         const val FOCAL = 1.62f
         const val TAU = 6.2831855f
@@ -41,6 +42,7 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
         var ca = 0f
         var sa = 0f
         var width = 0f
+        var radial = 0f
         var axisY = 0f
     }
 
@@ -66,8 +68,8 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
     }
     private val glass = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.PLUS }
     private val path = Path()
-    private val vertices = FloatArray((N + 1) * 6)
-    private val mirror = FloatArray(vertices.size)
+    private val vertices = FloatArray((MAX_STEPS + 1) * 6)
+    private val mirror = FloatArray((MAX_STEPS / 2 + 1) * 6)
     private val sparks = FloatArray(56 * 2)
     private val flashes = LongArray(3) { -2_000L }
     private val strengths = FloatArray(3)
@@ -196,7 +198,8 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
     override fun draw(canvas: Canvas, frame: SpectrumFrame, cover: Bitmap?, progress: Float) {
         if (w <= 0f || h <= 0f) return
         val detail = if (w < 410f) 0 else frame.detail
-        val stride = when (detail) { 0 -> 3; 1 -> 2; else -> 1 }
+        // All three subdivisions hit the waist at sample 96 and close at 144.
+        val stride = when (detail) { 0 -> 4; 1 -> 3; else -> 2 }
         val live = frame.playing && frame.hasSignal
         val time = frame.animMs
         val phase = time * .001f
@@ -222,15 +225,19 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
             }
         }
         lastPulse = hit
+        val twistOffset = .48f * sin(phase * .57f)
+        val twistRange = .26f + mid * .54f
+        val widthScale = .93f + .22f * bass + .12f * hit
+        val axisScale = .98f + .046f * bass
         for (i in 0..N step stride) {
             val s = spine[i]
             val band = if (live && bands.isNotEmpty()) bands[min(i, N - i) * bands.lastIndex / (N / 2)].safe() else 0f
-            val twist = s.twist + .48f * sin(phase * .57f) +
-                (.26f + mid * .54f) * sin(i * .094f - phase * 1.37f) + .14f * band
+            val twist = s.twist + twistOffset + twistRange * sin(i * .094f - phase * 1.37f) + .14f * band
             s.ca = cos(twist)
             s.sa = sin(twist)
-            s.width = s.radius * (.93f + .22f * bass + .12f * hit + .08f * band)
-            s.axisY = s.y * (.98f + .046f * bass) + s.radius * .12f * sin(i * .074f - phase * .86f)
+            s.width = s.radius * (widthScale + .08f * band)
+            s.radial = s.width * (.92f + .12f * sin(i * .17f + phase * 1.21f))
+            s.axisY = s.y * axisScale + s.radius * .12f * sin(i * .074f - phase * .86f)
         }
         canvas.drawRect(0f, 0f, w, h, background)
         drawFloor(canvas, phase, detail)
@@ -259,7 +266,7 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
             // Winding in the normal/binormal plane changes depth and apparent thickness.
             val normal = s.ca * ca - s.sa * sa
             val depth = s.sa * ca + s.ca * sa
-            val radial = s.width * (.92f + .12f * sin(i * stride * .17f + t * 1.21f))
+            val radial = s.radial
             val z = s.z + radial * s.bz * depth
             val perspective = FOCAL / (FOCAL - z)
             val x = (.5f + (s.x + radial * (normal * s.nx + depth * s.bx)) * perspective) * w
@@ -277,18 +284,26 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         if (detail > 0) {
-            // Mirror about a receding plane. The reflected ribbon broadens into the floor.
-            for (i in 0 until row * 3 step 2) {
-                val x = vertices[i] / w
-                val water = .692f + .058f * x
-                val depth = water - vertices[i + 1] / h
-                mirror[i] = w * (x + depth * (.52f * (x - .28f) + .03f * sin(x * 41f + t)))
-                mirror[i + 1] = h * (water + depth * 1.17f)
+            // The dim reflection only needs alternate sections. Share the ripple across its width.
+            val reflectedSteps = steps / 2
+            val reflectedRow = (reflectedSteps + 1) * 2
+            for (column in 0..reflectedSteps) {
+                val source = column * 4
+                val ripple = .03f * sin(vertices[row + source] * (41f / w) + t)
+                for (edge in 0..2) {
+                    val i = source + edge * row
+                    val dest = column * 2 + edge * reflectedRow
+                    val x = vertices[i] / w
+                    val water = .692f + .058f * x
+                    val depth = water - vertices[i + 1] / h
+                    mirror[dest] = w * (x + depth * (.52f * (x - .28f) + ripple))
+                    mirror[dest + 1] = h * (water + depth * 1.17f)
+                }
             }
             val state = canvas.save()
             canvas.clipRect(0f, .697f * h, w, .97f * h)
             glass.alpha = (59f + 14f * high + 20f * hit).toInt()
-            canvas.drawBitmapMesh(fibres[layer], steps, 2, mirror, 0, null, 0, glass)
+            canvas.drawBitmapMesh(fibres[layer], reflectedSteps, 2, mirror, 0, null, 0, glass)
             canvas.restoreToCount(state)
         }
         glass.alpha = (if (layer == 0) 168f else 229f + 24f * high).toInt()
@@ -299,9 +314,11 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
         strand.color = withAlpha(Color.WHITE, ((if (layer == 0) 116f else 190f) * brightness + 43f * hit).toInt())
         strand.strokeWidth = unit * (2.18f + .81f * high + .44f * hit)
         canvas.drawPath(path, strand)
-        val lines = when (detail) { 0 -> 2; 1 -> 4; else -> 8 }
+        // The texture already carries 32 filaments. Only the outer highlights need
+        // independent parallax on top of the moving mesh.
+        val lines = when (detail) { 0 -> 0; 1 -> 1; else -> 2 }
         for (fiber in 0 until lines) {
-            val shift = (fiber + 1) * .108f * if (fiber % 2 == 0) 1f else -1f
+            val shift = if (fiber == 0) .37f else -.69f
             val a = angle + shift * (1.1f + mid * .32f)
             val xa = cos(a)
             val ya = sin(a)
@@ -317,12 +334,12 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
                 val y = (.57f + (s.axisY + r * (normal * s.ny + depth * s.by)) * perspective / PITCH) * h
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            strand.color = withAlpha(root, (124f - 9f * fiber + 38f * high).toInt())
-            strand.strokeWidth = unit * (if (fiber == 0) 1.85f else .89f)
+            strand.color = withAlpha(root, (155f - 22f * fiber + 38f * high).toInt())
+            strand.strokeWidth = unit * (if (fiber == 0) 1.85f else 1.12f)
             canvas.drawPath(path, strand)
         }
         // White pinpricks travel along the projected centre of each bundle.
-        val count = if (detail == 0) 8 else if (detail == 1) 24 else 56
+        val count = if (detail == 0) 8 else if (detail == 1) 20 else 40
         var n = 0
         for (i in 0 until count) {
             val at = ((i * .618034f + t * (.084f + .013f * (i % 5)) + layer * .25f) % 1f) * steps
@@ -353,7 +370,7 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
     }
 
     private fun drawFloor(canvas: Canvas, t: Float, detail: Int) {
-        val n = when (detail) { 0 -> 4; 1 -> 7; else -> 12 }
+        val n = when (detail) { 0 -> 4; 1 -> 5; else -> 8 }
         for (i in 0 until n) {
             val x = ((i * .618034f + .133f) % 1f + .018f * sin(t + i * 2f)) * w
             val y = h * (.714f + x / w * .068f + .017f * sin(t * .64f + i * 2.6f))
@@ -365,7 +382,7 @@ internal class NeonTrailsArtwork(val color: TrailColor) : FutureArtwork {
     }
 
     private fun drawTails(canvas: Canvas, phase: Float, detail: Int) {
-        val count = if (detail == 0) 4 else if (detail == 1) 8 else 12
+        val count = if (detail == 0) 3 else if (detail == 1) 6 else 8
         for (side in 0..1) {
             val saved = canvas.save()
             if (side == 1) canvas.scale(-1f, 1f, w * .5f, 0f)

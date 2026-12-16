@@ -4,168 +4,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
-
-/** 荧光示波 — a triggered PCM beam, phosphor echoes and a calibrated spectral scale. */
-internal class PhosphorScopeRenderer : ReactiveStageRenderer() {
-    private val grid = Path()
-    private var gridWidth = -1f
-    private var gridExtent = -1f
-    private val ticks = FloatArray(96 * 4)
-    private val trace = Path()
-    private val ys = FloatArray(480)
-    private val glass = Paint()
-    private val graticule = pen()
-    private val light = pen()
-    private val core = pen()
-    private val probe = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    override fun configure(colors: LedPalette) {
-        val green = colors.accent
-        val white = colors.hot
-        glass.shader = RadialGradient(
-            0f, 0f, 1f,
-            intArrayOf(withAlpha(green, 50), withAlpha(colors.secondary, 21), withAlpha(green, 0)),
-            floatArrayOf(0f, .64f, 1f), Shader.TileMode.CLAMP,
-        )
-        graticule.color = colors.muted
-        graticule.strokeWidth = ink * .62f
-        light.color = green
-        core.color = white
-        probe.shader = RadialGradient(
-            0f, 0f, 1f, intArrayOf(white, withAlpha(green, 150), withAlpha(green, 0)),
-            floatArrayOf(0f, .16f, 1f), Shader.TileMode.CLAMP,
-        )
-    }
-
-    override fun render(canvas: Canvas, frame: SpectrumFrame) {
-        val expanded = solo || mini
-        val cy = if (expanded) 0f else halfHeight * .55f
-        val extent = halfHeight * if (expanded) .9f else .42f
-        val columns = if (mini) 32 else spectrumCount(frame.detail, 96, 64, 40)
-        canvas.save()
-        canvas.translate(0f, cy)
-        canvas.save()
-        canvas.scale(halfWidth * 1.24f, extent * 1.2f)
-        glass.alpha = (108 + drive * 96 + hit * 51).toInt()
-        canvas.drawRect(-1f, -1f, 1f, 1f, glass)
-        canvas.restore()
-
-        if (gridWidth != halfWidth || gridExtent != extent) {
-            gridWidth = halfWidth
-            gridExtent = extent
-            grid.rewind()
-            for (i in -7..7) {
-                val x = halfWidth * i / 8f
-                grid.moveTo(x, -extent)
-                grid.lineTo(x, extent)
-            }
-            for (i in -3..3) {
-                val y = extent * i / 3f
-                grid.moveTo(-halfWidth, y)
-                grid.lineTo(halfWidth, y)
-            }
-        }
-        graticule.alpha = if (mini) 27 else 21
-        canvas.drawPath(grid, graticule)
-        // Tick height encodes band energy independently of the PCM trace's phase.
-        for (i in 0 until columns) {
-            val p = (i + .5f) / columns
-            val x = halfWidth * (2f * p - 1f)
-            val length = extent * (.028f + .27f * band(p)) + ink
-            ticks[i * 4] = x
-            ticks[i * 4 + 1] = extent
-            ticks[i * 4 + 2] = x
-            ticks[i * 4 + 3] = extent - length
-        }
-        light.strokeWidth = ink * 1.4f
-        light.alpha = (85 + 96 * drive).toInt()
-        canvas.drawLines(ticks, 0, columns * 4, light)
-
-        val points = if (mini) 132 else spectrumCount(frame.detail, ys.size, 320, 192)
-        buildTrace(frame, points, extent)
-        light.strokeWidth = ink
-        for (i in 1..spectrumCount(frame.detail, 3, 1, 0)) {
-            canvas.save()
-            canvas.translate(0f, i * ink * 1.15f)
-            canvas.scale(1f, 1f - i * .18f)
-            light.alpha = (4 - i) * 15
-            canvas.drawPath(trace, light)
-            canvas.restore()
-        }
-        light.strokeWidth = ink * (7f + 5f * hit)
-        light.alpha = (28 + 29 * drive).toInt()
-        if (frame.detail > 0) canvas.drawPath(trace, light)
-        light.strokeWidth = ink * 2.9f
-        light.alpha = (102 + 85 * drive).toInt()
-        canvas.drawPath(trace, light)
-        core.strokeWidth = ink * 1.16f
-        core.alpha = (150 + 65 * drive + 40 * hit).toInt()
-        canvas.drawPath(trace, core)
-
-        if (live) {
-            val scan = (.34f + time * .32f) % 1f
-            val x = halfWidth * (2f * scan - 1f)
-            val index = scan * (points - 1)
-            val left = index.toInt()
-            val y = ys[left] + (index - left) * (ys[min(left + 1, points - 1)] - ys[left])
-            graticule.alpha = 66
-            canvas.drawLine(x, -extent, x, extent, graticule)
-            canvas.translate(x, y)
-            val r = ink * (10f + drive * 6f + hit * 6f)
-            canvas.scale(r, r)
-            canvas.drawCircle(0f, 0f, 1f, probe)
-        }
-        canvas.restore()
-    }
-
-    private fun buildTrace(frame: SpectrumFrame, points: Int, extent: Float) {
-        val data = frame.samples
-        val count = if (live) frame.sampleCount.coerceIn(0, data.size) else 0
-        var peak = 0f
-        if (count >= 2) {
-            // Trigger at a rising zero crossing, then average adjoining samples per pixel.
-            // Keep the time base close to 22 ms at both 44.1 and 48 kHz.
-            val span = min(count, (frame.sampleRate * .022f).toInt().coerceAtLeast(2))
-            var start = count - span
-            for (i in start downTo max(1, start - 360)) {
-                if (data[i - 1] <= 0f && data[i] > 0f) {
-                    start = i
-                    break
-                }
-            }
-            for (i in 0 until points) {
-                val a = start + i * span / points
-                val b = max(a + 1, start + (i + 1) * span / points)
-                var sum = 0f
-                for (k in a until b) {
-                    val sample = data[k]
-                    if (sample.isFinite()) sum += sample.coerceIn(-1f, 1f)
-                }
-                ys[i] = sum / (b - a)
-                peak = max(peak, abs(ys[i]))
-            }
-        } else {
-            ys.fill(0f)
-        }
-        val amplitude = extent * (.62f + drive * .18f + hit * .14f) / max(.18f, peak)
-        trace.rewind()
-        for (i in 0 until points) {
-            val p = i.toFloat() / (points - 1)
-            val x = halfWidth * (p * 2f - 1f)
-            ys[i] *= -amplitude
-            if (i == 0) trace.moveTo(x, ys[i]) else trace.lineTo(x, ys[i])
-        }
-    }
-}
 
 /**
  * 星尘爆裂 — two streams curl around the lyric area. In spectrum-only mode the same
@@ -173,7 +17,7 @@ internal class PhosphorScopeRenderer : ReactiveStageRenderer() {
  * runaway velocities during dense percussion.
  */
 internal class StardustRenderer : ReactiveStageRenderer() {
-    private val count = 720
+    private val count = 400
     private val random = Random(17)
     private val phases = FloatArray(count) { random.nextFloat() }
     private val speeds = FloatArray(count) { .10f + random.nextFloat() * .20f }
@@ -207,7 +51,12 @@ internal class StardustRenderer : ReactiveStageRenderer() {
     override fun render(canvas: Canvas, frame: SpectrumFrame) {
         val burst = solo || mini
         val cy = if (burst) 0f else halfHeight * .63f
-        val amount = if (mini) 224 else spectrumCount(frame.detail, count, 400, 192)
+        // Burst particles also need a polar transform. Spread the same light over fewer stars.
+        val amount = when {
+            mini -> 128
+            burst -> spectrumCount(frame.detail, 256, 176, 112)
+            else -> spectrumCount(frame.detail, count, 256, 160)
+        }
         val kick = hit * (.56f + .44f * bass)
         var d = 0
         var s = 0
@@ -269,7 +118,7 @@ internal class StardustRenderer : ReactiveStageRenderer() {
         vapor.strokeWidth = ink * (6f + 2f * drive)
         vapor.alpha = (25 + drive * 20).toInt()
         if (frame.detail > 0) canvas.drawPoints(dust, 0, d, vapor)
-        vapor.strokeWidth = ink * 1.38f
+        vapor.strokeWidth = ink * (if (burst) 2.05f else 1.72f)
         vapor.alpha = (130 + 78 * drive + 46 * kick).toInt()
         canvas.drawPoints(dust, 0, d, vapor)
         vapor.strokeWidth = ink * (1f + .9f * kick)
@@ -277,7 +126,7 @@ internal class StardustRenderer : ReactiveStageRenderer() {
         fire.strokeWidth = ink * .78f
         fire.alpha = (93 + 67 * drive + 92 * kick).toInt()
         canvas.drawLines(glints, 0, g, fire)
-        fire.strokeWidth = ink * (1.89f + 1.24f * kick)
+        fire.strokeWidth = ink * (2.38f + 1.32f * kick)
         fire.alpha = (170 + drive * 50 + kick * 34).toInt()
         canvas.drawPoints(stars, 0, s, fire)
     }

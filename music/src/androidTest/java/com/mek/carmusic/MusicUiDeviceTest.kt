@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
@@ -575,7 +576,7 @@ class MusicUiDeviceTest {
         for (theme in MusicTheme.entries) {
             nav(2)
             selectTheme(theme)
-            val prefix = "0${theme.ordinal + 1}-${theme.name.lowercase()}"
+            val prefix = "${(theme.ordinal + 1).toString().padStart(2, '0')}-${theme.name.lowercase()}"
             for ((index, name) in pages.withIndex()) {
                 if (index == 4) openFullscreenLyrics() else nav(index)
                 when (index) {
@@ -603,6 +604,147 @@ class MusicUiDeviceTest {
                 .put("pagesPerTheme", pages.size).put("screenshots", captures)
             File(output, "screenshot-manifest.json").writeText(manifest.toString(2))
         }
+    }
+
+    @Test fun cityArtworkFillsPlayer() {
+        val output = captureDirectory("city-coverage")
+        context.getSharedPreferences("music_ui", 0).edit().putString("theme", MusicTheme.CITY.name).commit()
+        launch()
+        assertEquals(MusicTheme.CITY, read { it.selectedTheme })
+        capture(output, "library.png", MusicTheme.CITY.name, 0)
+        playMp3FromLibrary()
+        nav(3)
+        await("city skyline reaches the top of the window") {
+            read {
+                val art = findTag(it.window.decorView, "future_artwork") ?: return@read false
+                val location = IntArray(2)
+                art.getLocationInWindow(location)
+                art.isShown && art.height > 0 && location[1] == 0
+            }
+        }
+        capture(output, "player.png", MusicTheme.CITY.name, 3)
+        openFullscreenLyrics()
+        capture(output, "fullscreen.png", MusicTheme.CITY.name, 3)
+
+        // An opaque root background would hide gaps in a composited screenshot. Draw the
+        // plate over transparency at both extremes of the player's available aspect ratio.
+        val city = CyberCityArtwork(context)
+        val frame = SpectrumFrame()
+        for ((w, h) in listOf(360 to 560, 480 to 320, 720 to 248)) {
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                city.resize(w, h)
+                city.draw(Canvas(bitmap), frame, null, 0f)
+                val row = IntArray(w)
+                for (y in intArrayOf(0, h / 8, h / 3)) {
+                    bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                    assertTrue("City sky gap at ${w}x$h row $y", row.all { it ushr 24 == 255 })
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    @Test fun bladeWorldPairsSpectrumAndKeepsIndependentChoices() {
+        val output = captureDirectory("blade-world")
+        val theme = MusicTheme.BLADE_WORLD
+        val field = SpectrumStyle.BLADE_FIELD
+        val original = SpectrumStyle.LYRA_ROCK
+        val custom = SpectrumStyle.WINTER
+        val prefs = context.getSharedPreferences("music_ui", 0)
+        prefs.edit().putString("spectrum_style", original.name).putString("lyric_mode", LyricMode.SCROLL.name).commit()
+        assertEquals(10, MusicTheme.entries.size)
+        assertEquals("无限剑制", theme.label)
+        launch()
+        nav(2)
+        selectTheme(theme)
+        assertEquals(field, read { it.selectedSpectrumStyle })
+        assertEquals(original.name, prefs.getString("spectrum_style", null))
+        clickTag("设置与主题")
+        clickNodeDescription("前往播放器主题")
+        assertTrue(visibleDescription("主题：${theme.label}").isSelected)
+        capture(output, "theme-picker.png", theme.name, 2, requireMainFocus = false)
+        clickNodeText("关闭")
+
+        playMp3FromLibrary()
+        nav(3)
+        clickTag("播放或暂停")
+        await("pause before inspecting the player") { !playback().isPlaying }
+        seekThroughAccessibility(6_000)
+        val queue = playback().queue.map { it.id }
+        nav(0)
+        setQuery("")
+        await("all songs in the themed library") { read { it.displayedTrackIds.size == 6 } }
+        capture(output, "library.png", theme.name, 0)
+        nav(3)
+        awaitPreviewLyric("把今天轻轻唱给你听")
+        fun verifyControls() {
+            val controls = listOf("播放或暂停", "上一首", "下一首", "收藏当前歌曲", "切换播放模式", "playback_seek")
+            await("visible and enabled playback controls") {
+                read { activity ->
+                    controls.all { tag ->
+                        val view = findTag(activity.window.decorView, tag)
+                        view != null && view.isShown && view.isEnabled && view.getGlobalVisibleRect(Rect())
+                    }
+                }
+            }
+        }
+        verifyControls()
+        capture(output, "player.png", theme.name, 3)
+        openFullscreenLyrics()
+        awaitCurrentLyric(1, "把今天轻轻唱给你听")
+        assertEquals(field, read { it.ledStageStyle })
+        clickTag("播放或暂停")
+        await("live paired spectrum behind the lyrics") {
+            read { it.playbackState.isPlaying && it.ledSpectrumHasSignal && it.selectedLyricMode == LyricMode.SCROLL }
+        }
+        verifyControls()
+        capture(output, "fullscreen.png", theme.name, 3)
+        applyLyricMode(LyricMode.SPECTRUM_ONLY)
+        await("paired spectrum expands without lyrics") {
+            read { it.ledStageStyle == field && it.ledSpectrumHasSignal && findTag(it.window.decorView, "lyrics_hidden") != null }
+        }
+        verifyControls()
+        capture(output, "solo.png", theme.name, 3)
+        clickTag("播放或暂停")
+        await("solo transport pauses the song") { !playback().isPlaying }
+        clickTag("全屏频谱样式")
+        clickNodeDescription("频谱样式：${field.label}")
+        capture(output, "spectrum-picker.png", theme.name, 3, requireMainFocus = false)
+        clickNodeText("取消")
+
+        applySpectrumStyle(custom)
+        assertEquals(custom.name, prefs.getString("blade_world_spectrum_style", null))
+        assertEquals(original.name, prefs.getString("spectrum_style", null))
+        scenario!!.recreate()
+        awaitFullscreenLyrics()
+        assertEquals(custom, read { it.ledStageStyle })
+        fun switchFullscreenTheme(next: MusicTheme, expected: SpectrumStyle) {
+            clickTag("全屏歌词主题")
+            clickNodeDescription("主题：${next.label}")
+            await("restore ${expected.name} on ${next.name}") {
+                read { it.selectedTheme == next && it.selectedSpectrumStyle == expected && it.ledStageStyle == expected }
+            }
+            assertEquals(LyricMode.SPECTRUM_ONLY, read { it.selectedLyricMode })
+        }
+        switchFullscreenTheme(MusicTheme.MINIMAL, original)
+        applySpectrumStyle(field)
+        assertEquals(field.name, prefs.getString("spectrum_style", null))
+        assertEquals(custom.name, prefs.getString("blade_world_spectrum_style", null))
+        switchFullscreenTheme(theme, custom)
+        scenario!!.close()
+        scenario = null
+        activity = null
+        launch()
+        assertEquals(theme, read { it.selectedTheme })
+        assertEquals(custom, read { it.selectedSpectrumStyle })
+        nav(3)
+        openFullscreenLyrics()
+        switchFullscreenTheme(MusicTheme.MINIMAL, field)
+        assertEquals(queue, playback().queue.map { it.id })
+        assertEquals(mp3, playback().track?.id)
+        assertFalse("theme changes and restarts preserve pause", playback().isPlaying)
     }
 
     @Test fun futureThemeOptionsPersistAndStayIndependent() {
@@ -1167,9 +1309,9 @@ class MusicUiDeviceTest {
         playMp3FromLibrary()
         nav(3)
         openFullscreenLyrics()
-        assertEquals(SpectrumStyle.THEME, read { it.selectedSpectrumStyle })
+        assertEquals(SpectrumStyle.SPRING, read { it.selectedSpectrumStyle })
         assertEquals(LyricMode.SCROLL, read { it.selectedLyricMode })
-        assertEquals(SpectrumStyle.THEME, read { it.ledStageStyle })
+        assertEquals(SpectrumStyle.SPRING, read { it.ledStageStyle })
         assertTrue("theme spectrum stage is shown", read { it.ledStageVisible })
 
         clickTag("全屏频谱样式")
@@ -1180,21 +1322,20 @@ class MusicUiDeviceTest {
             applySpectrumStyle(style)
             assertEquals(style, read { it.selectedSpectrumStyle })
             assertEquals(style, read { it.ledStageStyle })
-            style.fixedPalette?.let { fixed ->
-                assertEquals("${style.name} accent", fixed.accent, read { it.ledStageAccent })
-            }
+            assertEquals("${style.name} accent", style.fixedPalette.accent, read { it.ledStageAccent })
             assertTrue("stage shown for ${style.name}", read { it.ledStageVisible })
             capture(output, "${style.name.lowercase()}.png", style.name, 3)
         }
 
         // A fixed style keeps its palette when the app theme changes.
+        if (read { it.selectedSpectrumStyle } != SpectrumStyle.LYRA_CYBER) applySpectrumStyle(SpectrumStyle.LYRA_CYBER)
         clickTag("全屏歌词主题")
         clickNodeDescription("主题：${MusicTheme.APPLE_MUSIC.label}")
         await("theme switched to Apple") { read { it.selectedTheme == MusicTheme.APPLE_MUSIC } }
         awaitFullscreenLyrics()
         assertEquals(SpectrumStyle.LYRA_CYBER, read { it.selectedSpectrumStyle })
         assertEquals(
-            SpectrumStyle.LYRA_CYBER.fixedPalette!!.accent,
+            SpectrumStyle.LYRA_CYBER.fixedPalette.accent,
             read { it.ledStageAccent },
         )
 
@@ -1205,13 +1346,34 @@ class MusicUiDeviceTest {
         }
     }
 
+    @Test fun seasonsInSpectrumOnlyExpandAndPersist() {
+        val output = captureDirectory("season-solo")
+        launch()
+        playMp3FromLibrary()
+        nav(3)
+        openFullscreenLyrics()
+        applyLyricMode(LyricMode.SPECTRUM_ONLY)
+        for (style in listOf(SpectrumStyle.SPRING, SpectrumStyle.SUMMER, SpectrumStyle.AUTUMN, SpectrumStyle.WINTER)) {
+            applySpectrumStyle(style)
+            await("live spectrum without lyrics") {
+                read { it.selectedLyricMode == LyricMode.SPECTRUM_ONLY && it.ledSpectrumHasSignal &&
+                    it.ledStageStyle == style && findTag(it.window.decorView, "lyrics_hidden") != null }
+            }
+            capture(output, "${style.name.lowercase()}.png", style.name, 3)
+        }
+        scenario!!.recreate()
+        awaitFullscreenLyrics()
+        assertEquals(SpectrumStyle.WINTER, read { it.selectedSpectrumStyle })
+        assertEquals(LyricMode.SPECTRUM_ONLY, read { it.selectedLyricMode })
+    }
+
     @Test fun redesignedStylesPersistWithIndependentLyricMode() {
         launch()
         playMp3FromLibrary()
         nav(3)
         openFullscreenLyrics()
         applyLyricMode(LyricMode.SINGLE)
-        listOf(SpectrumStyle.SIDE_COLUMNS, SpectrumStyle.SPECTRUM_RIBBON, SpectrumStyle.BEAT_GRID).forEach { style ->
+        listOf(SpectrumStyle.SIDE_COLUMNS, SpectrumStyle.WINTER, SpectrumStyle.BEAT_GRID).forEach { style ->
             applySpectrumStyle(style)
             scenario!!.recreate()
             await("redesigned style and lyric mode persist: ${style.name}") {
@@ -1252,7 +1414,7 @@ class MusicUiDeviceTest {
                 }
             }
         }
-        verifyAppearance(SpectrumStyle.THEME)
+        verifyAppearance(SpectrumStyle.SPRING)
         applySpectrumStyle(SpectrumStyle.RADIAL_CORONA)
         verifyAppearance(SpectrumStyle.RADIAL_CORONA)
         scenario!!.recreate()
@@ -1276,7 +1438,7 @@ class MusicUiDeviceTest {
         (LyricMode.entries - LyricMode.SCROLL + LyricMode.SCROLL).forEach { mode ->
             applyLyricMode(mode)
             assertEquals(mode, read { it.selectedLyricMode })
-            assertEquals(SpectrumStyle.THEME, read { it.selectedSpectrumStyle })
+            assertEquals(SpectrumStyle.SPRING, read { it.selectedSpectrumStyle })
             awaitFullscreenLyrics()
             when (mode) {
                 LyricMode.SCROLL, LyricMode.LEFT -> await("scrolling list restored") {
@@ -1327,13 +1489,13 @@ class MusicUiDeviceTest {
     }
 
     @Test fun removedSpectrumStylesFallBackWithoutChangingLyricMode() {
-        listOf("MIRROR_WINGS", "LIQUID_AURORA", "WATERFALL", "VINYL_GROOVES").forEach { oldStyle ->
+        listOf("THEME", "PHOSPHOR_SCOPE", "SPECTRUM_RIBBON", "MIRROR_WINGS", "LIQUID_AURORA", "WATERFALL", "VINYL_GROOVES").forEach { oldStyle ->
             context.getSharedPreferences("music_ui", 0).edit()
                 .putString("spectrum_style", oldStyle)
                 .putString("lyric_mode", LyricMode.SINGLE.name)
                 .commit()
             launch()
-            assertEquals("removed style $oldStyle", SpectrumStyle.THEME, read { it.selectedSpectrumStyle })
+            assertEquals("removed style $oldStyle", SpectrumStyle.SPRING, read { it.selectedSpectrumStyle })
             assertEquals(LyricMode.SINGLE, read { it.selectedLyricMode })
             assertEquals(oldStyle, context.getSharedPreferences("music_ui", 0).getString("spectrum_style", null))
             assertEquals(LyricMode.SINGLE.name, context.getSharedPreferences("music_ui", 0).getString("lyric_mode", null))
@@ -2254,13 +2416,16 @@ class MusicUiDeviceTest {
         instrumentation.waitForIdleSync()
     }
     private fun clickNodeDescription(value: String) {
+        clickAccessible(visibleDescription(value), value)
+        instrumentation.waitForIdleSync()
+    }
+    private fun visibleDescription(value: String): AccessibilityNodeInfo {
         var node = awaitNode { it.contentDescription?.toString() == value }
         if (!node.isVisibleToUser) {
             assertTrue("Scroll accessibility node into view: $value", node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id))
             node = awaitNode { it.contentDescription?.toString() == value && it.isVisibleToUser }
         }
-        clickAccessible(node, value)
-        instrumentation.waitForIdleSync()
+        return node
     }
     private fun clickAccessible(node: AccessibilityNodeInfo, description: String) {
         var target: AccessibilityNodeInfo? = node

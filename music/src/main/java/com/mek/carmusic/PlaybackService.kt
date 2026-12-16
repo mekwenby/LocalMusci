@@ -15,7 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -35,6 +35,7 @@ class PlaybackService : MediaSessionService() {
     private val remoteCache get() = (application as MusicApplication).remoteMediaCache
     private lateinit var player: ExoPlayer
     private lateinit var artworkCache: MediaArtworkCache
+    private var thumbnailIndex = C.INDEX_UNSET
     private lateinit var preloader: RemotePreloader
     private var session: MediaSession? = null
     private var mode = PlayMode.SEQUENTIAL
@@ -71,7 +72,7 @@ class PlaybackService : MediaSessionService() {
         preloader = RemotePreloader(
             remoteCache,
             { url -> repository.remoteAuthHeaders(url) },
-            { track -> repository.loadLyrics(track) },
+            { track -> repository.prefetchLyrics(track) },
         )
         // A partial CPU wake lock keeps local/U盘 audio running with the display asleep.
         // ExoPlayer holds it only while playback is active; no Wi-Fi or screen wake lock is used.
@@ -81,7 +82,7 @@ class PlaybackService : MediaSessionService() {
             { url -> repository.remoteAuthHeaders(url) },
         )
         player = ExoPlayer.Builder(this).setRenderersFactory(SpectrumRenderersFactory(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(playbackMediaSourceFactory(this, dataSourceFactory, repository::isRemoteUrl))
             .setWakeMode(C.WAKE_MODE_LOCAL).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -135,6 +136,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         repository.removeListener(libraryListener)
+        if (::artworkCache.isInitialized) artworkCache.close()
         if (::preloader.isInitialized) preloader.release()
         if (::player.isInitialized) persistQueue()
         restoring = true
@@ -145,7 +147,6 @@ class PlaybackService : MediaSessionService() {
         session = null
         if (::player.isInitialized) player.release()
         SpectrumAudioTap.reset()
-        if (::artworkCache.isInitialized) artworkCache.close()
         super.onDestroy()
     }
 
@@ -251,7 +252,6 @@ class PlaybackService : MediaSessionService() {
             if (track == null || !track.available) {
                 pause(); setError("音乐来源已断开，请连接后点击播放")
             } else {
-                refreshItem(player.currentMediaItemIndex, track)
                 refreshCurrentArtwork()
                 setError(null)
             }
@@ -278,8 +278,13 @@ class PlaybackService : MediaSessionService() {
             pause()
             val current = player.currentMediaItem?.mediaId?.toLongOrNull()?.let(repository::resolveTrack)
             val remote = current != null && RemoteLibrary.isRemoteTrack(current)
+            val status = generateSequence<Throwable>(error) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
             setError(when {
                 current != null && !current.available -> "音乐来源已断开，请连接后点击播放"
+                remote && (status == 401 || status == 403) -> "在线音乐库授权失效，请更新令牌"
+                remote && (status == 404 || status == 410) -> "在线音乐曲目不存在或已被移除"
+                remote && status != null -> "在线音乐服务暂时不可用，请稍后点击播放重试"
                 remote -> when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "在线音乐库授权失效，请更新令牌"
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "在线音乐曲目不存在或已被移除"
@@ -313,10 +318,12 @@ class PlaybackService : MediaSessionService() {
     private fun replaceQueue(tracks: List<Track>, index: Int) {
         changingQueue = true
         playCounts.begin(tracks[index].id)
-        player.pause()
-        player.setMediaItems(tracks.map(::mediaItem), index, 0)
-        reshuffle()
-        changingQueue = false
+        try {
+            player.pause()
+            player.setMediaItems(tracks.map(::mediaItem), index, 0)
+            thumbnailIndex = C.INDEX_UNSET
+            reshuffle()
+        } finally { changingQueue = false }
         refreshCurrentArtwork()
         resumeCurrent()
         persistQueue()
@@ -360,10 +367,11 @@ class PlaybackService : MediaSessionService() {
         val track = player.getMediaItemAt(index).mediaId.toLongOrNull()?.let(repository::resolveTrack)
         changingQueue = true
         if (newActivation || index != player.currentMediaItemIndex) playCounts.begin(track?.id)
-        player.pause()
-        if (track != null) refreshItem(index, track)
-        player.seekTo(index, PlaybackQueueLogic.boundPosition(positionMs, track?.durationMs ?: 0))
-        changingQueue = false
+        try {
+            player.pause()
+            if (track != null && index != player.currentMediaItemIndex) refreshItem(index, track)
+            player.seekTo(index, PlaybackQueueLogic.boundPosition(positionMs, track?.durationMs ?: 0))
+        } finally { changingQueue = false }
         refreshCurrentArtwork()
         if (track == null || !track.available) setError("音乐来源不可用，请连接后点击播放")
         else if (startPlaying) resumeCurrent() else setError(null)
@@ -419,6 +427,7 @@ class PlaybackService : MediaSessionService() {
             pause(); setError("音乐来源已断开，请连接后点击播放")
         }
         for (i in 0 until player.mediaItemCount) {
+            if (i == player.currentMediaItemIndex) continue
             player.getMediaItemAt(i).mediaId.toLongOrNull()?.let(repository::resolveTrack)?.let { refreshItem(i, it) }
         }
         refreshCurrentArtwork()
@@ -452,23 +461,40 @@ class PlaybackService : MediaSessionService() {
     private fun refreshItem(index: Int, track: Track) {
         if (index !in 0 until player.mediaItemCount) return
         val old = player.getMediaItemAt(index)
+        val current = index == player.currentMediaItemIndex
+        // Play-count updates and remote scan progress publish the library frequently. Avoid
+        // re-opening every JPEG on the player thread. Recheck its exact version on activation.
+        if (!current && old.mediaMetadata.run {
+                title == track.title && artist == track.artist && albumTitle == track.album &&
+                    durationMs == track.durationMs.takeIf { it > 0 } &&
+                    (artworkUri == null) == (track.coverPath == null)
+            } && old.localConfiguration?.uri?.toString() == track.contentUri &&
+            old.localConfiguration?.mimeType == track.mimeType.takeIf { it.isNotBlank() && RemoteLibrary.isRemoteTrack(track) }
+        ) return
         var updated = mediaItem(track)
-        if (index == player.currentMediaItemIndex) {
-            artworkCache.cachedData(track)?.let { data ->
-                updated = updated.buildUpon().setMediaMetadata(updated.mediaMetadata.buildUpon()
-                    .setArtworkData(data, MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()).build()
-            }
+        if (current) {
+            val data = artworkCache.cachedData(updated.mediaMetadata.artworkUri)
+            if (data != null) updated = withThumbnail(updated, data)
+            thumbnailIndex = if (data == null) C.INDEX_UNSET else index
         }
         if (old == updated) return
-        val currentUriChanged = index == player.currentMediaItemIndex &&
+        val currentUriChanged = current &&
             old.localConfiguration?.uri != updated.localConfiguration?.uri
+        replaceItem(index, updated, if (currentUriChanged) track else null)
+    }
+
+    private fun withThumbnail(item: MediaItem, data: ByteArray?): MediaItem =
+        item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon()
+            .setArtworkData(data, data?.let { MediaMetadata.PICTURE_TYPE_FRONT_COVER }).build()).build()
+
+    private fun replaceItem(index: Int, updated: MediaItem, changedSource: Track? = null) {
         val position = player.currentPosition
         val wasChanging = changingQueue
         changingQueue = true
         try {
             player.replaceMediaItem(index, updated)
             // A different tree grant can represent the same file. Keep its exact playback position.
-            if (currentUriChanged) player.seekTo(index, PlaybackQueueLogic.boundPosition(position, track.durationMs))
+            if (changedSource != null) player.seekTo(index, PlaybackQueueLogic.boundPosition(position, changedSource.durationMs))
         } finally {
             changingQueue = wasChanging
         }
@@ -489,23 +515,23 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun refreshCurrentArtwork() {
-        val current = player.currentMediaItem?.mediaId?.toLongOrNull()?.let(repository::resolveTrack) ?: return
-        // Remove the prior embedded thumbnail on a track change. The URI remains in every queue
-        // entry, and at most one entry has artworkData regardless of how many songs were visited.
-        for (index in 0 until player.mediaItemCount) {
-            if (index == player.currentMediaItemIndex) continue
-            val item = player.getMediaItemAt(index)
-            if (item.mediaMetadata.artworkData == null) continue
-            val wasChanging = changingQueue
-            changingQueue = true
-            try {
-                player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(
-                    item.mediaMetadata.buildUpon().setArtworkData(null, null).build()).build())
-            } finally { changingQueue = wasChanging }
+        // Only the current entry can own a thumbnail. A transition needs one removal at most.
+        val previous = thumbnailIndex
+        if (previous != player.currentMediaItemIndex && previous in 0 until player.mediaItemCount) {
+            thumbnailIndex = C.INDEX_UNSET
+            val item = player.getMediaItemAt(previous)
+            if (item.mediaMetadata.artworkData != null) replaceItem(previous, withThumbnail(item, null))
         }
+        val current = player.currentMediaItem?.mediaId?.toLongOrNull()?.let(repository::resolveTrack) ?: return
         refreshItem(player.currentMediaItemIndex, current)
-        artworkCache.load(current) {
-            if (session != null && player.currentMediaItem?.mediaId == current.id.toString()) refreshCurrentArtwork()
+        val uri = player.currentMediaItem?.mediaMetadata?.artworkUri ?: return
+        artworkCache.load(current, uri) { data ->
+            if (session == null) return@load
+            val item = player.currentMediaItem ?: return@load
+            if (item.mediaId != current.id.toString() || item.mediaMetadata.artworkUri != uri ||
+                item.mediaMetadata.artworkData != null) return@load
+            thumbnailIndex = player.currentMediaItemIndex
+            replaceItem(thumbnailIndex, withThumbnail(item, data))
         }
     }
 
@@ -550,7 +576,7 @@ class PlaybackService : MediaSessionService() {
                 else -> 0
             },
             queueIndex = player.currentMediaItemIndex.coerceAtLeast(0),
-            artworkUri = track?.let { MusicArtworkProvider.artworkUri(this, it) },
+            artworkUri = track?.let { player.currentMediaItem?.mediaMetadata?.artworkUri },
             uuid = track?.id?.toString().orEmpty(), launchIntent = launchPendingIntent,
             loopMode = when (mode) { PlayMode.REPEAT_ONE -> 1; PlayMode.SHUFFLE -> 2; else -> 0 },
             collected = track?.let { repository.isFavorite(it.id) } == true, hasTrack = track != null,
@@ -622,7 +648,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Apply the same availability checks to notification, Bluetooth and system transport controls. */
-    private inner class SafePlayer : ForwardingPlayer(player) {
+    private inner class SafePlayer : ForwardingPlayer(SessionArtworkPlayer(player)) {
         override fun play() = resumeCurrent()
         override fun pause() = this@PlaybackService.pause()
         override fun setPlayWhenReady(playWhenReady: Boolean) {

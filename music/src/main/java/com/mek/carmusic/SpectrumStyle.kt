@@ -1,19 +1,15 @@
 package com.mek.carmusic
 
-/**
- * Fullscreen spectrum identities. [THEME] follows the current player theme. Every other
- * style owns a fixed palette and deliberately ignores the app theme.
- */
+/** Persistent fullscreen spectrum identities. Each stage has its own palette. */
 enum class SpectrumStyle(
     val label: String,
     val description: String,
-    val fixedPalette: LedPalette?,
+    val fixedPalette: LedPalette,
 ) {
-    THEME(
-        "极光潮汐",
-        "低音推起光浪，高音点亮浪尖，随主题变色",
-        null,
-    ),
+    SPRING("春", "花枝随低音舒展，粉色花瓣乘风飘落", palette(0xFF101E28, 0xFFFFA8C6, 0xFF72DAC0, 0xFFFFE3AC)),
+    SUMMER("夏", "落日映照碧海，节拍推起层层浪花", palette(0xFF04253F, 0xFF42E7E4, 0xFF4294F1, 0xFFFFD571)),
+    AUTUMN("秋", "金色山林随旋律起伏，鼓点卷起枫叶", palette(0xFF241321, 0xFFFF9253, 0xFFE55745, 0xFFFFD587)),
+    WINTER("冬", "低音托起冰峰，高音点亮漫天飞雪", palette(0xFF071530, 0xFF99E6FF, 0xFF8799F9, 0xFFE6FCFF)),
     LED_EQUALIZER(
         "经典均衡器",
         "冰蓝电平灯随乐跳动，琥珀峰值缓缓回落",
@@ -29,14 +25,6 @@ enum class SpectrumStyle(
         "金色彗星沿星轨穿行，刻度跟随节拍",
         palette(0xFF100C09, 0xFFFFBE72, 0xFFB98150, 0xFFFF785A),
     ),
-    PHOSPHOR_SCOPE(
-        "荧光示波",
-        "绿磷余辉描摹波形，光点沿声轨扫过",
-        palette(
-            0xFF020506, 0xFF39FF14, 0xFF1FAE0F, 0xFFB6FFB0,
-            text = 0xFFD6FFD2, muted = 0xFF86D982,
-        ),
-    ),
     STARDUST(
         "星尘爆裂",
         "双色星云随乐流转，起音迸发星芒",
@@ -46,11 +34,6 @@ enum class SpectrumStyle(
         "时光隧道",
         "霓虹棱门层层穿行，节拍点亮光轨",
         palette(0xFF02030A, 0xFF00E5FF, 0xFFFF006E, 0xFFFFD166),
-    ),
-    SPECTRUM_RIBBON(
-        "折光弧线",
-        "蓝紫光束交汇成星芒，随旋律扇形散开",
-        palette(0xFF080714, 0xFFAF8CFF, 0xFF53B7FF, 0xFFFF8BC9),
     ),
     BEAT_GRID(
         "声场地平线",
@@ -64,13 +47,12 @@ enum class SpectrumStyle(
     LYRA_EMO("情绪", "心形星座随鼓点跳动，心电轨迹穿过星空", palette(0xFF0D0918, 0xFFE58BAD, 0xFF977CDE, 0xFFFFCADC)),
     LYRA_DREAM("梦境", "月光照亮花海，金色流萤随乐起伏", palette(0xFF08101C, 0xFF8FB9FF, 0xFFB999F4, 0xFFF5DDFF)),
     LYRA_OCEAN("深海", "透光水母随低频舒展，光束穿过海面", palette(0xFF04121B, 0xFF57D8D1, 0xFF4389D3, 0xFFB6FFF0)),
-    LYRA_CYBER("赛博", "霓虹落日映照城市，楼群随频段跃动", palette(0xFF080B17, 0xFF45E3E9, 0xFFB46CFC, 0xFFFF75B5));
-
-    fun ledPalette(theme: MusicTheme): LedPalette = fixedPalette ?: theme.ledPalette()
+    LYRA_CYBER("赛博", "霓虹落日映照城市，楼群随频段跃动", palette(0xFF080B17, 0xFF45E3E9, 0xFFB46CFC, 0xFFFF75B5)),
+    BLADE_FIELD("无限剑制 · 剑之丘", "齿轮掠过暮色，剑阵随节拍亮起", palette(0xFF100E12, 0xFFFF6038, 0xFF68DFFF, 0xFFFFE3AC));
 
     companion object {
         fun fromPersisted(value: String?): SpectrumStyle =
-            entries.firstOrNull { it.name == value } ?: THEME
+            entries.firstOrNull { it.name == value } ?: SPRING
     }
 }
 
@@ -79,8 +61,6 @@ private fun palette(
     accent: Long,
     secondary: Long,
     hot: Long,
-    text: Long = 0xFFF5F7FF,
-    muted: Long = 0xFFA9B6CC,
 ): LedPalette {
     val accentInt = accent.toInt()
     val accentRgb = accentInt and 0x00FFFFFF
@@ -89,8 +69,8 @@ private fun palette(
         accent = accentInt,
         secondary = secondary.toInt(),
         hot = hot.toInt(),
-        text = text.toInt(),
-        muted = muted.toInt(),
+        text = 0xFFF5F7FF.toInt(),
+        muted = 0xFFA9B6CC.toInt(),
         outline = accentRgb or (0x66 shl 24),
         card = 0x24FFFFFF,
         onAccent = 0xFF080B18.toInt(),

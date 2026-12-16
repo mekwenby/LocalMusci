@@ -177,14 +177,14 @@ internal abstract class LyraClassicRenderer : SpectrumRenderer {
 
 /** Opposing schools of copper and jade sparks crossing a luminous tidal current. */
 internal class LyraDynamicRenderer : LyraClassicRenderer() {
-    private val seeds = ClassicLyraSeeds(224, 318)
+    private val seeds = ClassicLyraSeeds(63, 318)
     private val colors = intArrayOf(0xFFFF7868.toInt(), 0xFFE8C56A.toInt(), 0xFF42D6C6.toInt())
     private val halos = Array(colors.size) { glowPaint(colors[it]) }
     private val backdrop = Paint()
     private val dust = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dash = strokePaint()
     private val spine = Path()
-    private val crest = FloatArray(97)
+    private val crest = FloatArray(29)
 
     override fun resize() {
         backdrop.shader = LinearGradient(0f, 0f, w * .38f, h,
@@ -195,9 +195,8 @@ internal class LyraDynamicRenderer : LyraClassicRenderer() {
     override fun render(canvas: Canvas, frame: SpectrumFrame) {
         canvas.drawRect(0f, 0f, w, h, backdrop)
         val u = max(.65f, side * .0021f)
-        val steps = if (compact) 36 else spectrumCount(frame.detail, crest.lastIndex, 64, 48)
-        val strands = spectrumCount(frame.detail, 2, 1, 0)
-        val haloStride = spectrumCount(frame.detail, 1, 2, 4)
+        val steps = if (compact) 16 else spectrumCount(frame.detail, crest.lastIndex, 24, 16)
+        val haloStride = if (frame.detail == 2) 2 else 4
         val cy = if (openStage) h * .485f else foot - .059f * h
         val sweep = if (openStage) h * .185f else h * .063f
         val reach = (.67f + .43f * mid + .27f * bass + .13f * hit)
@@ -208,6 +207,7 @@ internal class LyraDynamicRenderer : LyraClassicRenderer() {
             val drive = when (k) { 0 -> mid; 1 -> high; else -> bass }
             val color = colors[k]
             val height = sweep * (if (k == 1) .65f else 1f) * reach
+            spine.rewind()
             for (i in 0..steps) {
                 val x = i.toFloat() / steps
                 val edge = abs(2f * x - 1f)
@@ -215,27 +215,33 @@ internal class LyraDynamicRenderer : LyraClassicRenderer() {
                 val note = band(frame, if (k == 0) 1f - x else x)
                 val wave = sin(x * 5.75f + phase) + .29f * cos(x * 10.3f + phase * 1.4f)
                 crest[i] = cy - tilt + height * wave - side * .066f * note
+                if (i == 0) spine.moveTo(0f, crest[i]) else spine.lineTo(x * w, crest[i])
             }
             for (i in 0..4 step haloStride) {
                 val f = i * .25f
                 canvas.glow(halos[k], w * f, crest[steps * i / 4], w * .28f, side * .146f,
                     (41f + 48f * drive + 22f * hit) * (if (k == 1) .61f else 1f))
             }
-            for (j in -strands..strands) {
-                spine.rewind()
-                for (i in 0..steps) {
-                    val x = i.toFloat() / steps
-                    val y = crest[i] + side * j * (.014f + .021f * level) *
-                        sin(x * 9f - phase * 1.17f + j * .43f)
-                    if (i == 0) spine.moveTo(0f, y) else spine.lineTo(x * w, y)
-                }
-                dash.strokeWidth = u * (if (j == 0) 1.28f else .6f)
-                dash.color = withAlpha(color, if (j == 0) (119 + 69 * drive).toInt() else 58)
+            dash.strokeWidth = u * 1.28f
+            dash.color = withAlpha(color, (119 + 69 * drive).toInt())
+            canvas.drawPath(spine, dash)
+            // Draw translucent echoes of the same measured curve instead of resampling each strand.
+            if (frame.detail > 0) {
+                val offset = side * (.011f + .012f * level + .006f * sin(phase))
+                dash.strokeWidth = u * .7f
+                dash.color = withAlpha(color, 63)
+                val saved = canvas.save()
+                canvas.translate(0f, offset)
                 canvas.drawPath(spine, dash)
+                if (frame.detail == 2) {
+                    canvas.translate(0f, -2f * offset)
+                    canvas.drawPath(spine, dash)
+                }
+                canvas.restoreToCount(saved)
             }
 
             // Tangent-aligned sparks pass through the same measured spectrum as the filaments.
-            val count = if (compact) 72 else spectrumCount(frame.detail, seeds.x.size, 128, 64)
+            val count = if (compact) 27 else spectrumCount(frame.detail, seeds.x.size, 42, 24)
             for (i in k until count step 3) {
                 val speed = (.048f + .063f * seeds.speed[i]) * (if (k == 0) -1f else 1f)
                 val f = fraction(seeds.x[i] + t * speed)
@@ -248,7 +254,7 @@ internal class LyraDynamicRenderer : LyraClassicRenderer() {
                 val y = crest[index] + slope * (s - index) + side * spread +
                     side * .013f * cos(seeds.phase[i] + phase * 2f)
                 val glint = max(0f, 1f - abs(frame.waveX - x) / (w * .16f)) * phrase
-                val r = u * (.44f + 1.51f * seeds.size[i] + .99f * glint + .56f * hit)
+                val r = u * (.64f + 1.88f * seeds.size[i] + .99f * glint + .56f * hit)
                 val alpha = (153f + 86f * seeds.size[i] + 64f * drive) * lyricOpacity(frame, y)
                 if (i % 5 == 0) {
                     if (frame.detail > 0) canvas.glow(halos[k], x, y, r * 6f, r * 6f, alpha * .82f)
@@ -339,7 +345,7 @@ internal class LyraPopRenderer : LyraClassicRenderer() {
             if (frame.detail > 0) canvas.glow(lamps[i], x, h * .165f, w * .134f, u * 24f, 161f + 72f * drive)
             canvas.glow(center, x, h * .165f, w * .043f, u * 4f, 233f)
         }
-        for (i in 0 until if (compact) 14 else spectrumCount(frame.detail, seeds.x.size, 28, 12)) {
+        for (i in 0 until if (compact) 14 else spectrumCount(frame.detail, 32, 21, 12)) {
             val p = t * (.44f + seeds.speed[i] * .42f) + seeds.phase[i]
             val x = w * seeds.x[i] + sin(p) * u * 8f
             val y = h * (.18f + .61f * seeds.y[i]) + cos(p * .8f) * u * 8f
@@ -388,7 +394,7 @@ internal class LyraPopRenderer : LyraClassicRenderer() {
         canvas.glow(center, cx, cy, radius * .75f, radius * .75f, 218f + 35f * hit)
         canvas.glow(center, cx, cy, radius * (1.38f + .78f * phrase), u * 3.7f, 211f)
 
-        val count = if (compact) 12 else spectrumCount(frame.detail, 32, 18, 8)
+        val count = if (compact) 12 else spectrumCount(frame.detail, 22, 14, 8)
         val burst = max(hit, (drive - .43f).coerceAtLeast(0f) * 1.3f)
         for (i in 0 until count) {
             val a = seeds.phase[i] + t * (if (i % 2 == 0) -.22f else .23f)
@@ -534,7 +540,7 @@ internal class LyraRockRenderer : LyraClassicRenderer() {
     }
 }
 
-/** A cached asymmetric brush silhouette, lifted a little by real frequency bands. */
+/** Ink and brush strokes are cached together, each ridge moving with its own band range. */
 private class LyraInkRidge(
     private val summitCount: Int,
     private val base: Float,
@@ -550,16 +556,12 @@ private class LyraInkRidge(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = strokePaint().apply { color = edge }
     private val texture = strokePaint().apply { color = 0x4AD3C297 }
-    private val ridge = FloatArray(85)
-    private var steps = 0
-    private var w = 0f
-    private var h = 0f
-    private var cachedIdle = false
 
-    fun resize(width: Float, height: Float, side: Float, compact: Boolean) {
-        w = width
-        h = height
-        steps = if (compact) 28 else ridge.lastIndex
+    fun resize(w: Float, h: Float, side: Float, compact: Boolean) {
+        val steps = if (compact) 28 else 84
+        outline.rewind()
+        brush.rewind()
+        line.strokeWidth = max(.8f, side * .0015f)
         val seeds = ClassicLyraSeeds(summitCount, seed)
         for (i in 0..steps) {
             val x = i / steps.toFloat()
@@ -571,38 +573,30 @@ private class LyraInkRidge(
                 val power = if (d < 0f) .72f + .32f * seeds.speed[j] else 1.14f + .38f * seeds.y[j]
                 envelope = max(envelope, .17f + (1f - abs(d)).pow(power) * (.49f + .39f * seeds.size[j]))
             }
-            ridge[i] = h * (base - depth * (envelope + .019f * sin(x * 83f + seed)))
+            val y = h * (base - depth * (envelope + .019f * sin(x * 83f + seed)))
+            val px = w * x
+            if (i == 0) outline.moveTo(px, y) else outline.lineTo(px, y)
+            if (i % 5 == 3) {
+                val tail = h * depth * (.22f + .09f * (i % 4))
+                brush.moveTo(px, y + line.strokeWidth * 2.5f)
+                brush.quadTo(px - w * .012f, y + tail * .65f, px + w * .003f, y + tail)
+            }
         }
+        body.set(outline)
+        body.lineTo(w, h * 1.08f)
+        body.lineTo(0f, h * 1.08f)
+        body.close()
         fill.shader = LinearGradient(0f, h * (base - depth), 0f, h, top, bottom, CLAMP)
-        line.strokeWidth = max(.8f, side * .0015f)
         texture.strokeWidth = max(.7f, side * .001f)
-        cachedIdle = false
     }
 
-    fun draw(canvas: Canvas, bands: FloatArray?, lift: Float) {
-        if (bands != null || !cachedIdle) {
-            outline.rewind()
-            brush.rewind()
-            for (i in 0..steps) {
-                val f = i / steps.toFloat()
-                val x = w * f
-                val y = ridge[i] - (if (bands != null) sampleLyraBand(bands, f * .87f) * lift else 0f)
-                if (i == 0) outline.moveTo(x, y) else outline.lineTo(x, y)
-                if (i % 5 == 3) {
-                    val tail = h * depth * (.22f + .09f * (i % 4))
-                    brush.moveTo(x, y + line.strokeWidth * 2.5f)
-                    brush.quadTo(x - w * .012f, y + tail * .65f, x + w * .003f, y + tail)
-                }
-            }
-            body.set(outline)
-            body.lineTo(w, h)
-            body.lineTo(0f, h)
-            body.close()
-            cachedIdle = bands == null
-        }
+    fun draw(canvas: Canvas, lift: Float) {
+        val state = canvas.save()
+        canvas.translate(0f, -lift)
         canvas.drawPath(body, fill)
         canvas.drawPath(outline, line)
         canvas.drawPath(brush, texture)
+        canvas.restoreToCount(state)
     }
 }
 
@@ -707,7 +701,7 @@ internal class LyraGufengRenderer : LyraClassicRenderer() {
         val drift = side * .036f * sin(t * .47f)
         // The thin aureole undulates with the song. A lyric change sends one ring outwards.
         silk.rewind()
-        for (i in 0..64 step spectrumCount(frame.detail, 1, 2, 4)) {
+        for (i in 0..64 step spectrumCount(frame.detail, 2, 4, 4)) {
             val a = TAU * i / 64f
             val value = band(frame, abs(i - 32) / 32f)
             val ring = r * (.81f + .23f * value + .039f * sin(a * 5f + t * 1.89f) + .04f * hit)
@@ -729,14 +723,13 @@ internal class LyraGufengRenderer : LyraClassicRenderer() {
         drawMotif(canvas, bird, w * .29f + drift, h * .193f, side / 800f, 151, -sin(t * .93f) * 8f)
         if (!compact && frame.detail > 0) drawMotif(canvas, bird, w * .345f + drift, h * .252f, side / 930f, 117)
 
-        val bands = if (reactive) frame.displayBands.takeUnless { it.isEmpty() } ?: frame.bands else null
         state = canvas.save()
         val horizon = if (openStage) .495f * h else foot - h * .132f
         canvas.translate(0f, horizon - .545f * h)
         canvas.scale(1f, (h - horizon + .545f * h) / h)
-        ridges[0].draw(canvas, bands, h * (.026f + .031f * mid))
+        ridges[0].draw(canvas, h * high * (.026f + .031f * mid))
         if (frame.detail > 0) canvas.glow(goldMist, sunX, h * .624f, w * .47f, h * .089f, 98f + 51f * drive)
-        ridges[1].draw(canvas, bands, h * (.041f + .024f * mid))
+        ridges[1].draw(canvas, h * mid * (.041f + .024f * mid))
         val water = h * .71f + .19f * drift
         val lake = canvas.save()
         canvas.translate(0f, water)
@@ -746,7 +739,7 @@ internal class LyraGufengRenderer : LyraClassicRenderer() {
         canvas.restoreToCount(lake)
 
         // Short horizontal brush strokes catch the sun below the two distant ridges.
-        val glints = if (compact) 13 else spectrumCount(frame.detail, 32, 20, 9)
+        val glints = if (compact) 9 else spectrumCount(frame.detail, 16, 10, 5)
         for (i in 0 until glints) {
             val f = i.toFloat() / glints
             val phase = i * 7.48f + t * 1.31f
@@ -757,7 +750,7 @@ internal class LyraGufengRenderer : LyraClassicRenderer() {
             line.strokeWidth = max(.72f, side * (.0015f + .0017f * hit))
             canvas.drawLine(x - length, y, x + length, y, line)
         }
-        val steps = if (compact) 25 else spectrumCount(frame.detail, 72, 48, 28)
+        val steps = if (compact) 16 else spectrumCount(frame.detail, 24, 20, 12)
         for (j in 0..frame.detail) {
             silk.rewind()
             for (i in 0..steps) {
@@ -772,10 +765,10 @@ internal class LyraGufengRenderer : LyraClassicRenderer() {
             line.color = withAlpha(0xFFFFDA8A.toInt(), (168f - 42f * j + 61f * high).toInt())
             canvas.drawPath(silk, line)
         }
-        ridges[2].draw(canvas, bands, h * (.029f + .032f * bass))
+        ridges[2].draw(canvas, h * bass * (.029f + .032f * bass))
         canvas.restoreToCount(state)
 
-        val count = if (compact) 8 else spectrumCount(frame.detail, 21, 14, 7)
+        val count = if (compact) 6 else spectrumCount(frame.detail, 13, 8, 4)
         val petalSize = max(1f, side * .0064f)
         for (i in 0 until count) {
             val p = seeds.phase[i] + t * (.29f + .26f * seeds.speed[i])

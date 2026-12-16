@@ -17,7 +17,7 @@ data class LedPalette(
 )
 
 internal fun MusicTheme.ledPalette(): LedPalette = when (this) {
-    MusicTheme.CITY, MusicTheme.ORBITAL, MusicTheme.TRAILS -> LedPalette(
+    MusicTheme.CITY, MusicTheme.ORBITAL, MusicTheme.TRAILS, MusicTheme.BLADE_WORLD -> LedPalette(
         background, accent, secondary, text, text, muted, withAlpha(accent, 96),
         withAlpha(text, 34), accentText, withAlpha(accent, 150),
     )
