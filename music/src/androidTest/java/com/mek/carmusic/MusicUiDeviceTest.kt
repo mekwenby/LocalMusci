@@ -813,10 +813,21 @@ class MusicUiDeviceTest {
     }
 
     @Test fun saberScenesCenterVerticalAndScrollingLyricsBetweenHeaderAndProgress() {
+        verifyCenteredLyrics(MusicTheme.SABER, listOf(SpectrumStyle.SABER_LIGHT,
+            SpectrumStyle.SABER_WIND, SpectrumStyle.SABER_AVALON))
+    }
+
+    @Test fun treasuryScenesCenterVerticalAndScrollingLyricsBetweenHeaderAndProgress() {
+        verifyCenteredLyrics(MusicTheme.TREASURY, listOf(SpectrumStyle.TREASURY_GATES,
+            SpectrumStyle.TREASURY_CHAIN, SpectrumStyle.TREASURY_RIFT))
+    }
+
+    private fun verifyCenteredLyrics(theme: MusicTheme, scenes: List<SpectrumStyle>) {
         context.getSharedPreferences("music_ui", 0).edit()
-            .putString("theme", MusicTheme.SABER.name)
+            .putString("theme", theme.name)
             .putString("lyric_mode", LyricMode.VERTICAL.name).commit()
         launch()
+        assertEquals(theme, read { it.selectedTheme })
         playMp3FromLibrary()
         nav(3)
         clickTag("播放或暂停")
@@ -826,13 +837,12 @@ class MusicUiDeviceTest {
         awaitPreviewLyric(line)
         openFullscreenLyrics()
 
-        val styles = listOf(SpectrumStyle.SPRING, SpectrumStyle.SABER_LIGHT,
-            SpectrumStyle.SABER_WIND, SpectrumStyle.SABER_AVALON)
+        val styles = listOf(SpectrumStyle.SPRING) + scenes
         for (mode in listOf(LyricMode.VERTICAL, LyricMode.SCROLL)) {
             if (read { it.selectedLyricMode } != mode) applyLyricMode(mode)
             for (style in styles) {
                 applySpectrumStyle(style)
-                expectThemeScene(MusicTheme.SABER, style)
+                expectThemeScene(theme, style)
                 if (mode == LyricMode.SCROLL) awaitCurrentLyric(1, line)
                 else await("vertical verse loaded for $style") { read { line in it.visibleLyricLines } }
 

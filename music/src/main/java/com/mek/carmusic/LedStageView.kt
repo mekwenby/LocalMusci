@@ -169,9 +169,10 @@ class LedStageView(
             Shader.TileMode.CLAMP,
         )
         val canonicalBand = dp(210f)
+        val shade = if (spectrumStyle.isSaberScene || spectrumStyle.isTreasuryScene) 148 else 90
         spotlightDarkPaint.shader = LinearGradient(
             0f, 0f, 0f, canonicalBand,
-            intArrayOf(Color.TRANSPARENT, Color.argb(if (spectrumStyle.isSaberScene) 148 else 90, 0, 0, 0), Color.TRANSPARENT),
+            intArrayOf(Color.TRANSPARENT, Color.argb(shade, 0, 0, 0), Color.TRANSPARENT),
             floatArrayOf(0f, .5f, 1f),
             Shader.TileMode.CLAMP,
         )

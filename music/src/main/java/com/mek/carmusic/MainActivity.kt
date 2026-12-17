@@ -1354,17 +1354,13 @@ class MainActivity : Activity() {
                 setTrackDuration(state.durationMs)
                 setPlaying(state.isPlaying)
             }
-            // Only the treasury stage reserves a separate strip below the lyrics.
-            val separateScene = spectrumStyle.isTreasuryScene && lyricMode != LyricMode.SPECTRUM_ONLY
-            body.addView(fullscreenLyricsView, LinearLayout.LayoutParams(-1, 0, if (separateScene) .63f else 1f))
-            val sceneSpace = if (separateScene) Space(this).also {
-                body.addView(it, LinearLayout.LayoutParams(-1, 0, .37f))
-            } else null
+            // The spectrum sits behind the lyrics. Every style uses the same viewport.
+            body.addView(fullscreenLyricsView, LinearLayout.LayoutParams(-1, 0, 1f))
             val lyricStage = ledStage
             val lyricsPage = fullscreenLyricsView
             if (lyricStage != null && lyricsPage != null) {
                 // The body and the stage share an origin. Follow the actual controls, including font scaling.
-                (sceneSpace ?: lyricsPage).addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
+                lyricsPage.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
                     lyricStage.setLyricsBottom(bottom)
                 }
                 lyricStage.lyricAnchorSource = LedStageView.LyricAnchorSource { out ->
