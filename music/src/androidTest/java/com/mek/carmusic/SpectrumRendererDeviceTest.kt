@@ -16,6 +16,9 @@ import kotlin.math.sin
 @RunWith(AndroidJUnit4::class)
 class SpectrumRendererDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val bladeStyles = listOf(SpectrumStyle.BLADE_RIDGE, SpectrumStyle.BLADE_GEAR, SpectrumStyle.BLADE_PROJECTION)
+    private val treasuryStyles = listOf(SpectrumStyle.TREASURY_GATES, SpectrumStyle.TREASURY_CHAIN, SpectrumStyle.TREASURY_RIFT)
+    private val saberStyles = listOf(SpectrumStyle.SABER_LIGHT, SpectrumStyle.SABER_WIND, SpectrumStyle.SABER_AVALON)
     private val styles = listOf(
         SpectrumStyle.SPRING,
         SpectrumStyle.BEAT_GRID,
@@ -23,7 +26,7 @@ class SpectrumRendererDeviceTest {
         SpectrumStyle.AUTUMN,
         SpectrumStyle.WINTER,
         SpectrumStyle.SIDE_COLUMNS,
-    )
+    ) + bladeStyles + treasuryStyles + saberStyles
     private val thumbnail = Surface(192, 120, preview = true)
     private val fullscreen = Surface(720, 960)
 
@@ -42,7 +45,18 @@ class SpectrumRendererDeviceTest {
     }
 
     @Test fun bladeFieldReactsToBeatsExpandsAndFreezesWhenPaused() {
-        val style = SpectrumStyle.BLADE_FIELD
+        for (style in bladeStyles + SpectrumStyle.BLADE_FIELD) verifyScenePlayback(style)
+    }
+
+    @Test fun treasuryScenesReactToBeatsExpandAndFreezeWhenPaused() {
+        for (style in treasuryStyles) verifyScenePlayback(style)
+    }
+
+    @Test fun saberScenesReactToBeatsExpandAndFreezeWhenPaused() {
+        for (style in saberStyles) verifyScenePlayback(style)
+    }
+
+    private fun verifyScenePlayback(style: SpectrumStyle) {
         val frame = newFrame(style, fullscreen).apply {
             level = .35f
             bass = .55f
@@ -55,28 +69,29 @@ class SpectrumRendererDeviceTest {
         val renderer = SpectrumRenderers.create(style, context)
         prepare(renderer, fullscreen, frame)
         val steady = draw(renderer, fullscreen, frame)
-        assertDrawn("Blade field", steady)
+        assertDrawn(style.name, steady)
         frame.audioPulse = 1f
         frame.beatEnv = 1f
         val hit = draw(renderer, fullscreen, frame)
-        assertVisibleChange("Blade field beat", steady, hit)
+        assertVisibleChange("$style beat", steady, hit)
         frame.animMs += 100
         val moving = draw(renderer, fullscreen, frame)
-        assertVisibleChange("Blade field motion", hit, moving)
+        assertVisibleChange("$style motion", hit, moving)
         frame.spectrumOnly = true
         val expanded = draw(renderer, fullscreen, frame)
-        assertVisibleChange("Blade field solo layout", moving, expanded)
+        assertVisibleChange("$style solo layout", moving, expanded)
         frame.playing = false
         val paused = draw(renderer, fullscreen, frame)
-        assertVisibleChange("Blade field pause", expanded, paused)
+        assertVisibleChange("$style pause", expanded, paused)
         frame.animMs += 100
         frame.audioPulse = 0f
         frame.beatEnv = 0f
         frame.setBands(FloatArray(BAND_COUNT))
-        assertArrayEquals("Paused blade field reacted to stale input", paused, draw(renderer, fullscreen, frame))
+        assertArrayEquals("Paused $style reacted to stale input", paused, draw(renderer, fullscreen, frame))
         val preview = newFrame(style, thumbnail)
-        prepare(renderer, thumbnail, preview)
-        assertDrawn("Blade field preview", draw(renderer, thumbnail, preview))
+        val previewRenderer = SpectrumRenderers.create(style, context, preview = true)
+        prepare(previewRenderer, thumbnail, preview)
+        assertDrawn("$style preview", draw(previewRenderer, thumbnail, preview))
     }
 
     @Test fun springRespondsToOnsetsMotionAndSpectrumOnlyWithSteadyBands() {

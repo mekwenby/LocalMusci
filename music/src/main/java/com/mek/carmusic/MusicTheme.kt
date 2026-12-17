@@ -34,18 +34,38 @@ enum class MusicTheme(
     TRAILS("霓虹光轨", "光纤双环 · 六色光谱", c("#050B0C"), c("#111C1C"), c("#F5FDFA"), c("#AEC3C2"), c("#ADFF68"), c("#5DE7DF"),
         flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE),
     BLADE_WORLD("无限剑制", "赤铜暮色 · 无尽剑丘", c("#100E12"), c("#25191B"), c("#FFF1DF"), c("#C5AC9D"), c("#FF6038"), c("#E7A45D"),
+        flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE),
+    TREASURY("王之财宝", "黄金王座 · 乌鲁克之夜", c("#060810"), c("#141B2C"), c("#FFF6DF"), c("#C4BEAF"), c("#FFDA88"), c("#ED5350"),
+        flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE),
+    SABER("誓约胜利", "Saber · 银甲湖光", c("#061326"), c("#122743"), c("#F5FAFF"), c("#B2C8DD"), c("#8FF4DF"), c("#FFDA83"),
         flatChrome = true, playerArtwork = PlayerArtworkStyle.FUTURE);
 
-    internal val artworkBehindHeader get() = this == CITY || this == BLADE_WORLD
-    internal val spectrumKey get() = if (this == BLADE_WORLD) "blade_world_spectrum_style" else "spectrum_style"
-    internal fun spectrumSelection(saved: String?) = if (this == BLADE_WORLD)
-        SpectrumStyle.entries.firstOrNull { it.name == saved } ?: SpectrumStyle.BLADE_FIELD
-    else SpectrumStyle.fromPersisted(saved)
+    internal val hasPoster get() = this == BLADE_WORLD || this == TREASURY || this == SABER
+    internal val artworkBehindHeader get() = this == CITY || hasPoster
+    internal val hasSongSpectra get() = this == TREASURY || this == SABER
+    internal fun songSpectrumKey(trackId: Long) = when (this) {
+        TREASURY -> "treasury_song_$trackId"
+        SABER -> "saber_song_$trackId"
+        else -> null
+    }
+    internal val spectrumKey get() = when (this) {
+        BLADE_WORLD -> "blade_world_spectrum_style"
+        TREASURY -> "treasury_spectrum_style"
+        SABER -> "saber_spectrum_style"
+        else -> "spectrum_style"
+    }
+    internal fun spectrumSelection(saved: String?) =
+        SpectrumStyle.entries.firstOrNull { it.name == saved } ?: when (this) {
+            BLADE_WORLD -> SpectrumStyle.BLADE_RIDGE
+            TREASURY -> SpectrumStyle.TREASURY_GATES
+            SABER -> SpectrumStyle.SABER_LIGHT
+            else -> SpectrumStyle.SPRING
+        }
 
     val cardRadiusDp: Int get() = when (this) {
         AURORA -> 21
         CASSETTE, RETRO -> 13
-        CITY, ORBITAL, BLADE_WORLD -> 9
+        CITY, ORBITAL, BLADE_WORLD, TREASURY, SABER -> 9
         TRAILS -> 23
         else -> 17
     }
@@ -53,7 +73,7 @@ enum class MusicTheme(
     val navPillRadiusDp: Int get() = if (flatChrome) 14 else 12
     val outline: Int get() = if (this == CASSETTE) c("#D8C4AC") else blend(panel, muted, .23f)
     val accentText: Int get() = when (this) {
-        MINIMAL, AURORA, RETRO, ORBITAL, TRAILS, BLADE_WORLD -> background
+        MINIMAL, AURORA, RETRO, ORBITAL, TRAILS, BLADE_WORLD, TREASURY, SABER -> background
         else -> Color.WHITE
     }
     val playerText: Int get() = if (this == APPLE_MUSIC) Color.WHITE else text
@@ -110,6 +130,10 @@ enum class MusicTheme(
         }
     }
     fun backdrop() = when (this) {
+        SABER -> GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(c("#102B50"), background, c("#0D2239"), c("#071729")))
+        TREASURY -> GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(c("#151D31"), background, c("#0D1323"), c("#080B14")))
         BLADE_WORLD -> GradientDrawable(GradientDrawable.Orientation.TL_BR,
             intArrayOf(c("#381C19"), c("#191116"), background, c("#21151A")))
         CITY -> GradientDrawable(GradientDrawable.Orientation.TL_BR,

@@ -25,7 +25,7 @@ internal class PlayerTimeline(
 ) : SeekBar(context) {
     private val unit = scale * resources.displayMetrics.density
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var ember: LinearGradient? = null
+    private var progressGradient: LinearGradient? = null
     private var pressedAt = 0L
     private var from = 0f
     private var target = 0f
@@ -49,9 +49,18 @@ internal class PlayerTimeline(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (style == MusicTheme.BLADE_WORLD && w > paddingLeft + paddingRight) {
-            ember = LinearGradient(paddingLeft.toFloat(), 0f, (w - paddingRight).toFloat(), 0f,
-                0xFFCC351F.toInt(), 0xFFFFBD64.toInt(), Shader.TileMode.CLAMP)
+        if (w > paddingLeft + paddingRight) {
+            val start = paddingLeft.toFloat()
+            val end = (w - paddingRight).toFloat()
+            progressGradient = when (style) {
+                MusicTheme.BLADE_WORLD -> LinearGradient(start, 0f, end, 0f,
+                    0xFFCC351F.toInt(), 0xFFFFBD64.toInt(), Shader.TileMode.CLAMP)
+                MusicTheme.TREASURY -> LinearGradient(start, 0f, end, 0f,
+                    0xFFA46C2D.toInt(), 0xFFFFDA88.toInt(), Shader.TileMode.CLAMP)
+                MusicTheme.SABER -> LinearGradient(start, 0f, end, 0f,
+                    0xFF4D89ED.toInt(), 0xFF8FF4DF.toInt(), Shader.TileMode.CLAMP)
+                else -> null
+            }
         }
     }
 
@@ -101,10 +110,41 @@ internal class PlayerTimeline(
         canvas.drawRoundRect(a, y - r, b, y + r, r, r, ink)
         if (!isEnabled) return
         ink.color = accent
-        ink.shader = ember
+        ink.shader = progressGradient
         canvas.drawRoundRect(a, y - r, x, y + r, r, r, ink)
         ink.shader = null
-        if (ember != null) {
+        if (style == MusicTheme.SABER) {
+            val size = unit * (7f + growth * 2f)
+            ink.color = 0xFFFFDA83.toInt()
+            canvas.drawCircle(x, y, size, ink)
+            ink.color = 0xFF2158A4.toInt()
+            canvas.drawCircle(x, y, size * .79f, ink)
+            ink.color = 0xFFD5FFF7.toInt()
+            canvas.drawCircle(x, y, size * .58f, ink)
+            ink.style = Paint.Style.STROKE
+            ink.strokeWidth = unit * 1.2f
+            ink.color = 0xD68FF4DF.toInt()
+            val half = size * 1.21f
+            canvas.drawArc(x - half, y + size * .66f, x + half, y + size * 1.51f, 145f, -110f, false, ink)
+            ink.style = Paint.Style.FILL
+            return
+        }
+        if (style == MusicTheme.TREASURY) {
+            val half = unit * (6.2f + growth * 1.8f)
+            val core = half - unit * 1.9f
+            val saved = canvas.save()
+            canvas.translate(x, y)
+            canvas.rotate(45f)
+            ink.color = 0xFFFFE1A4.toInt()
+            canvas.drawRect(-half, -half, half, half, ink)
+            ink.color = 0xFFC83636.toInt()
+            canvas.drawRect(-core, -core, core, core, ink)
+            ink.color = 0xFFFA6658.toInt()
+            canvas.drawRect(-core, -core, 0f, core, ink)
+            canvas.restoreToCount(saved)
+            return
+        }
+        if (style == MusicTheme.BLADE_WORLD) {
             canvas.drawCircle(x, y, unit * (8f + growth * 3f), ink)
             ink.color = 0xFFFFE3AC.toInt()
             canvas.drawCircle(x, y, unit * (4.3f + growth * 2f), ink)

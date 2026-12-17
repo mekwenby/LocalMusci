@@ -18,18 +18,20 @@ import android.widget.ImageView
 import kotlin.math.max
 
 /** Bundled pictures only. Never replace song artwork in the library or media session. */
-internal object BladeArt {
+internal object PosterBitmaps {
     private val cache = object : LruCache<Int, Bitmap>(14 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap) = value.allocationByteCount
     }
 
-    fun sky(context: Context, preview: Boolean) =
-        bitmap(context, if (preview) R.drawable.blade_sky_thumb else R.drawable.blade_sky)
-    fun poster(context: Context, preview: Boolean) =
-        bitmap(context, if (preview) R.drawable.blade_world_thumb else R.drawable.blade_world)
-
-    private fun bitmap(context: Context, id: Int): Bitmap? = cache.get(id) ?:
+    fun load(context: Context, id: Int): Bitmap? = cache.get(id) ?:
         BitmapFactory.decodeResource(context.resources, id)?.also { cache.put(id, it) }
+}
+
+internal object BladeArt {
+    fun sky(context: Context, preview: Boolean) =
+        PosterBitmaps.load(context, if (preview) R.drawable.blade_sky_thumb else R.drawable.blade_sky)
+    fun poster(context: Context, preview: Boolean) =
+        PosterBitmaps.load(context, if (preview) R.drawable.blade_world_thumb else R.drawable.blade_world)
 }
 
 /** A static full-bleed illustration. The beat meter is a separate, much smaller view. */

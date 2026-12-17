@@ -71,7 +71,16 @@ internal interface SpectrumRenderer {
 
 internal object SpectrumRenderers {
     fun create(style: SpectrumStyle, context: Context? = null, preview: Boolean = false): SpectrumRenderer = when (style) {
+        SpectrumStyle.BLADE_RIDGE -> BladeRidgeRenderer(context?.let { BladeArt.sky(it, preview) })
+        SpectrumStyle.BLADE_GEAR -> BladeGearRenderer(context?.let { BladeArt.sky(it, preview) })
+        SpectrumStyle.BLADE_PROJECTION -> BladeProjectionRenderer(context?.let { BladeArt.sky(it, preview) })
         SpectrumStyle.BLADE_FIELD -> BladeFieldRenderer(context?.let { BladeArt.sky(it, preview) })
+        SpectrumStyle.TREASURY_GATES -> TreasuryGatesRenderer(context?.let { TreasuryArt.city(it, preview) })
+        SpectrumStyle.TREASURY_CHAIN -> TreasuryChainRenderer(context?.let { TreasuryArt.city(it, preview) })
+        SpectrumStyle.TREASURY_RIFT -> TreasuryRiftRenderer(context?.let { TreasuryArt.city(it, preview) })
+        SpectrumStyle.SABER_LIGHT -> SaberLightRenderer(context?.let { SaberArt.lake(it, preview) })
+        SpectrumStyle.SABER_WIND -> SaberWindRenderer(context?.let { SaberArt.lake(it, preview) })
+        SpectrumStyle.SABER_AVALON -> SaberAvalonRenderer(context?.let { SaberArt.avalon(it, preview) })
         SpectrumStyle.SPRING -> SpringRenderer()
         SpectrumStyle.SUMMER -> SummerRenderer()
         SpectrumStyle.AUTUMN -> AutumnRenderer()

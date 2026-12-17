@@ -341,7 +341,7 @@ class MusicUiDeviceTest {
             await("playlist chooser closes") { read { it.window.decorView.hasWindowFocus() } }
 
             nav(3)
-            clickTag(if (theme == MusicTheme.APPLE_MUSIC) "播放队列" else "队列")
+            clickTag(queueTag(theme))
             measurements.put(assertScaledDialogText(theme, "queue-close", "关闭", minimumHeight = 56, minimumWidth = 80))
             screenshots.put(capture(output, "$prefix-04-queue.png", theme.name, 3, requireMainFocus = false))
             clickNodeText("关闭")
@@ -649,17 +649,19 @@ class MusicUiDeviceTest {
     @Test fun bladeWorldPairsSpectrumAndKeepsIndependentChoices() {
         val output = captureDirectory("blade-world")
         val theme = MusicTheme.BLADE_WORLD
+        val ridge = SpectrumStyle.BLADE_RIDGE
         val field = SpectrumStyle.BLADE_FIELD
         val original = SpectrumStyle.LYRA_ROCK
-        val custom = SpectrumStyle.WINTER
+        val custom = SpectrumStyle.BLADE_PROJECTION
         val prefs = context.getSharedPreferences("music_ui", 0)
         prefs.edit().putString("spectrum_style", original.name).putString("lyric_mode", LyricMode.SCROLL.name).commit()
-        assertEquals(10, MusicTheme.entries.size)
+        assertFalse(prefs.contains("blade_world_spectrum_style"))
+        assertEquals(12, MusicTheme.entries.size)
         assertEquals("无限剑制", theme.label)
         launch()
         nav(2)
         selectTheme(theme)
-        assertEquals(field, read { it.selectedSpectrumStyle })
+        assertEquals(ridge, read { it.selectedSpectrumStyle })
         assertEquals(original.name, prefs.getString("spectrum_style", null))
         clickTag("设置与主题")
         clickNodeDescription("前往播放器主题")
@@ -694,27 +696,37 @@ class MusicUiDeviceTest {
         capture(output, "player.png", theme.name, 3)
         openFullscreenLyrics()
         awaitCurrentLyric(1, "把今天轻轻唱给你听")
-        assertEquals(field, read { it.ledStageStyle })
+        assertEquals(ridge, read { it.ledStageStyle })
         clickTag("播放或暂停")
-        await("live paired spectrum behind the lyrics") {
-            read { it.playbackState.isPlaying && it.ledSpectrumHasSignal && it.selectedLyricMode == LyricMode.SCROLL }
+        for (style in listOf(ridge, SpectrumStyle.BLADE_GEAR, field, custom)) {
+            if (style != ridge) {
+                applySpectrumStyle(style)
+                assertEquals(style.name, prefs.getString("blade_world_spectrum_style", null))
+                assertEquals(original.name, prefs.getString("spectrum_style", null))
+            }
+            await("live ${style.name} behind the lyrics") {
+                read { it.playbackState.isPlaying && it.ledSpectrumHasSignal && it.ledStageStyle == style &&
+                    it.selectedLyricMode == LyricMode.SCROLL }
+            }
+            verifyControls()
+            capture(output, "${style.name.lowercase()}.png", theme.name, 3)
         }
-        verifyControls()
-        capture(output, "fullscreen.png", theme.name, 3)
         applyLyricMode(LyricMode.SPECTRUM_ONLY)
         await("paired spectrum expands without lyrics") {
-            read { it.ledStageStyle == field && it.ledSpectrumHasSignal && findTag(it.window.decorView, "lyrics_hidden") != null }
+            read { it.ledStageStyle == custom && it.ledSpectrumHasSignal && findTag(it.window.decorView, "lyrics_hidden") != null }
         }
         verifyControls()
         capture(output, "solo.png", theme.name, 3)
         clickTag("播放或暂停")
         await("solo transport pauses the song") { !playback().isPlaying }
         clickTag("全屏频谱样式")
+        awaitNode { it.text?.toString() == theme.label }
         clickNodeDescription("频谱样式：${field.label}")
         capture(output, "spectrum-picker.png", theme.name, 3, requireMainFocus = false)
         clickNodeText("取消")
 
-        applySpectrumStyle(custom)
+        await("dismiss spectrum picker without changing the style") { read { it.window.decorView.hasWindowFocus() } }
+        assertEquals(custom, read { it.ledStageStyle })
         assertEquals(custom.name, prefs.getString("blade_world_spectrum_style", null))
         assertEquals(original.name, prefs.getString("spectrum_style", null))
         scenario!!.recreate()
@@ -745,6 +757,148 @@ class MusicUiDeviceTest {
         assertEquals(queue, playback().queue.map { it.id })
         assertEquals(mp3, playback().track?.id)
         assertFalse("theme changes and restarts preserve pause", playback().isPlaying)
+    }
+
+    @Test fun treasuryRemembersTheAppliedSceneForEachSongAcrossThemeChangesAndRecreation() {
+        val theme = MusicTheme.TREASURY
+        val gates = SpectrumStyle.TREASURY_GATES
+        val chain = SpectrumStyle.TREASURY_CHAIN
+        val rift = SpectrumStyle.TREASURY_RIFT
+        val original = SpectrumStyle.LYRA_ROCK
+        val blade = SpectrumStyle.BLADE_PROJECTION
+        val prefs = context.getSharedPreferences("music_ui", 0)
+        prefs.edit().putString("spectrum_style", original.name)
+            .putString("blade_world_spectrum_style", blade.name).commit()
+        assertEquals("王之财宝", theme.label)
+        launch()
+        nav(2)
+        selectTheme(theme)
+        assertEquals(gates, read { it.selectedSpectrumStyle })
+
+        fun expectScene(expected: SpectrumStyle) = expectThemeScene(theme, expected)
+        openSongForScene("晚风.mp3")
+        expectScene(gates)
+        applySpectrumStyle(chain)
+        expectScene(chain)
+        clickTag("返回唱片")
+        clickTag(queueTag(theme))
+        awaitNode { it.text?.toString() == "宝库 · 1 首" }
+        awaitNode { it.text?.toString()?.endsWith(" · 天之锁") == true }
+        clickNodeText("关闭")
+        await("treasury queue dismissed") { read { it.window.decorView.hasWindowFocus() } }
+        openSongForScene("慢慢.wav")
+        expectScene(gates)
+        applySpectrumStyle(rift)
+        expectScene(rift)
+        clickTag("返回唱片")
+        openSongForScene("晚风.mp3")
+        expectScene(chain)
+        clickTag("全屏频谱样式")
+        clickNodeDescription("频谱样式：${gates.label}")
+        clickNodeText("取消")
+        await("spectrum dialog dismissed") { read { it.window.decorView.hasWindowFocus() } }
+        expectScene(chain)
+        switchSceneTheme(MusicTheme.BLADE_WORLD, blade)
+        switchSceneTheme(MusicTheme.MINIMAL, original)
+        switchSceneTheme(theme, chain)
+        scenario!!.recreate()
+        await("original track reconnected") { playback().connected && playback().track?.id == mp3 }
+        awaitFullscreenLyrics()
+        expectScene(chain)
+        clickTag("返回唱片")
+        openSongForScene("慢慢.wav")
+        expectScene(rift)
+        assertEquals(original.name, prefs.getString("spectrum_style", null))
+        assertEquals(blade.name, prefs.getString("blade_world_spectrum_style", null))
+    }
+
+    @Test fun saberScenesCenterVerticalAndScrollingLyricsBetweenHeaderAndProgress() {
+        context.getSharedPreferences("music_ui", 0).edit()
+            .putString("theme", MusicTheme.SABER.name)
+            .putString("lyric_mode", LyricMode.VERTICAL.name).commit()
+        launch()
+        playMp3FromLibrary()
+        nav(3)
+        clickTag("播放或暂停")
+        await("pause for lyric positioning") { !playback().isPlaying }
+        seekThroughAccessibility(6_000)
+        val line = "把今天轻轻唱给你听"
+        awaitPreviewLyric(line)
+        openFullscreenLyrics()
+
+        val styles = listOf(SpectrumStyle.SPRING, SpectrumStyle.SABER_LIGHT,
+            SpectrumStyle.SABER_WIND, SpectrumStyle.SABER_AVALON)
+        for (mode in listOf(LyricMode.VERTICAL, LyricMode.SCROLL)) {
+            if (read { it.selectedLyricMode } != mode) applyLyricMode(mode)
+            for (style in styles) {
+                applySpectrumStyle(style)
+                expectThemeScene(MusicTheme.SABER, style)
+                if (mode == LyricMode.SCROLL) awaitCurrentLyric(1, line)
+                else await("vertical verse loaded for $style") { read { line in it.visibleLyricLines } }
+
+                // Edge-to-edge and inset stages have different origins. The active-line anchor
+                // uses window coordinates, so measure both control rows in the same window.
+                val xy = IntArray(2)
+                val anchor = FloatArray(3)
+                await("$mode lyrics centered between the header and progress row on $style", 5_000) {
+                    read { activity ->
+                        val root = activity.window.decorView
+                        val header = findTag(root, "fullscreen_album_cover")?.parent as? View ?: return@read false
+                        val progress = findTag(root, "playback_seek")?.parent as? View ?: return@read false
+                        val lyrics = findTag(root, "fullscreen_lyrics") as? FullscreenLyricsView ?: return@read false
+                        if (!lyrics.isLaidOut || !lyrics.readActiveLineAnchor(anchor)) return@read false
+                        header.getLocationInWindow(xy)
+                        val top = xy[1] + header.height
+                        progress.getLocationInWindow(xy)
+                        val bottom = xy[1]
+                        lyrics.getLocationInWindow(xy)
+                        bottom > top && abs(xy[1] - top) <= 2 && abs(xy[1] + lyrics.height - bottom) <= 2 &&
+                            abs(anchor[0] - (top + bottom) * .5f) <= 3f * root.resources.displayMetrics.density
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun saberAndTreasuryKeepSeparateDefaultsAndPerSongScenes() {
+        val saber = MusicTheme.SABER
+        val treasury = MusicTheme.TREASURY
+        val light = SpectrumStyle.SABER_LIGHT
+        val wind = SpectrumStyle.SABER_WIND
+        val avalon = SpectrumStyle.SABER_AVALON
+        val chain = SpectrumStyle.TREASURY_CHAIN
+        val rift = SpectrumStyle.TREASURY_RIFT
+        assertEquals("誓约胜利", saber.label)
+        launch()
+        nav(2)
+        selectTheme(saber)
+        openSongForScene("晚风.mp3")
+        expectThemeScene(saber, light)
+        applySpectrumStyle(wind, asDefault = true)
+        applySpectrumStyle(avalon)
+        expectThemeScene(saber, avalon)
+        switchSceneTheme(treasury, SpectrumStyle.TREASURY_GATES)
+        applySpectrumStyle(chain, asDefault = true)
+        applySpectrumStyle(rift)
+        switchSceneTheme(saber, avalon)
+        clickTag("返回唱片")
+        clickTag("队列")
+        awaitNode { it.text?.toString() == "播放队列 · 1 首" }
+        clickNodeText("关闭")
+        await("Saber queue dismissed") { read { it.window.decorView.hasWindowFocus() } }
+
+        openSongForScene("慢慢.wav")
+        expectThemeScene(saber, wind)
+        switchSceneTheme(treasury, chain)
+        switchSceneTheme(saber, wind)
+        clickTag("返回唱片")
+        openSongForScene("晚风.mp3")
+        expectThemeScene(saber, avalon)
+        scenario!!.recreate()
+        await("Saber song reconnected") { playback().connected && playback().track?.id == mp3 }
+        awaitFullscreenLyrics()
+        expectThemeScene(saber, avalon)
+        switchSceneTheme(treasury, rift)
     }
 
     @Test fun futureThemeOptionsPersistAndStayIndependent() {
@@ -887,7 +1041,7 @@ class MusicUiDeviceTest {
             assertEquals("$label aligned row actions", 1, rows.map { it.last().right }.distinct().size)
         }
         fun checkPlayer(theme: MusicTheme, fullscreen: Boolean) {
-            val queueTag = if (fullscreen || theme == MusicTheme.APPLE_MUSIC) "播放队列" else "队列"
+            val queueTag = queueTag(theme, fullscreen)
             await("$theme playback controls measured") {
                 read { (findTag(it.window.decorView, "playback_seek")?.height ?: 0) > 0 }
             }
@@ -1608,8 +1762,7 @@ class MusicUiDeviceTest {
                     (0 until control.childCount).any { control.getChildAt(it) is IconView })
                 assertEquals("${theme.name} accessible playlist button", "加入歌单", control.contentDescription?.toString())
                 assertTrue("${theme.name} visible playlist label", collectText(control).contains("加入歌单"))
-                val queueTag = if (theme == MusicTheme.APPLE_MUSIC) "播放队列" else "队列"
-                assertTrue("${theme.name} player queue", findTag(decor, queueTag)?.isShown == true)
+                assertTrue("${theme.name} player queue", findTag(decor, queueTag(theme))?.isShown == true)
             }
             clickTag("加入歌单")
             awaitNode { it.text?.toString() == "加入歌单" }
@@ -2118,6 +2271,9 @@ class MusicUiDeviceTest {
             }
         }
     }
+    private fun queueTag(theme: MusicTheme, fullscreen: Boolean = false) =
+        if (fullscreen || theme == MusicTheme.APPLE_MUSIC || theme == MusicTheme.TREASURY) "播放队列" else "队列"
+
     private fun artworkTag(theme: MusicTheme) = when (theme.playerArtwork) {
         PlayerArtworkStyle.APPLE -> "album_artwork"
         PlayerArtworkStyle.CASSETTE -> "cassette_artwork"
@@ -2141,10 +2297,29 @@ class MusicUiDeviceTest {
         awaitFullscreenLyrics()
     }
 
-    private fun applySpectrumStyle(style: SpectrumStyle) {
+    private fun openSongForScene(fileName: String) {
+        playFixtureFromLibrary(fileName)
+        nav(3)
+        clickTag("播放或暂停")
+        await("pause $fileName for scene selection") { !playback().isPlaying }
+        openFullscreenLyrics()
+    }
+    private fun expectThemeScene(theme: MusicTheme, expected: SpectrumStyle) {
+        await("restore ${expected.name} on ${theme.name}") {
+            read { it.selectedTheme == theme && it.selectedSpectrumStyle == expected &&
+                it.ledStageStyle == expected && it.ledStageAccent == expected.fixedPalette.accent }
+        }
+    }
+    private fun switchSceneTheme(next: MusicTheme, expected: SpectrumStyle) {
+        clickTag("全屏歌词主题")
+        clickNodeDescription("前往播放器主题")
+        clickNodeDescription("主题：${next.label}")
+        expectThemeScene(next, expected)
+    }
+    private fun applySpectrumStyle(style: SpectrumStyle, asDefault: Boolean = false) {
         clickTag("全屏频谱样式")
         clickNodeDescription("频谱样式：${style.label}")
-        clickNodeText("应用")
+        clickNodeText(if (asDefault) "设为默认" else "应用")
         await("style applied ${style.name}") {
             read { it.selectedSpectrumStyle == style && it.window.decorView.hasWindowFocus() }
         }

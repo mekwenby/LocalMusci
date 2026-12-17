@@ -53,11 +53,18 @@ internal fun MusicTheme.instrumentButton(primary: Boolean, tool: Boolean, accent
     fun face(pressed: Boolean): Drawable {
         val color = if (primary) accent else when (this) {
             MusicTheme.CITY -> 0xee161723.toInt()
+            MusicTheme.TREASURY -> 0xE2090E1E.toInt()
+            MusicTheme.SABER -> 0xE2071B39.toInt()
             MusicTheme.ORBITAL -> if (tool) 0xff171a1e.toInt() else 0xff2c3136.toInt()
             else -> blend(panel, accent, .045f)
         }
         val c = if (pressed) blend(color, Color.BLACK, .23f) else color
-        val rim = if (primary) blend(c, Color.WHITE, .32f) else blend(c, text, .16f)
+        val rim = when {
+            primary -> blend(c, Color.WHITE, .32f)
+            this == MusicTheme.TREASURY -> withAlpha(accent, 115)
+            this == MusicTheme.SABER -> 0x857FDBE9.toInt()
+            else -> blend(c, text, .16f)
+        }
         if (this == MusicTheme.CITY) return CutPanel(c, rim)
         return GradientDrawable().apply {
             if (this@instrumentButton == MusicTheme.ORBITAL) {
@@ -84,6 +91,8 @@ internal class FutureSignal(context: Context, private val theme: MusicTheme,
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringColors = if (theme == MusicTheme.BLADE_WORLD && !compact) {
         intArrayOf(color, theme.secondary, 0xFFFFE3AC.toInt())
+    } else if (theme == MusicTheme.TREASURY && !compact) {
+        intArrayOf(0xFFFFEAB7.toInt(), 0xFFC48A3C.toInt(), color)
     } else if (theme == MusicTheme.TRAILS && !compact) {
         IntArray(3) { blend(color, theme.secondary, it * .42f) }
     } else null
@@ -93,6 +102,14 @@ internal class FutureSignal(context: Context, private val theme: MusicTheme,
     private var phase = 0f
     private var pulse = 0f
     fun sample(frame: SpectrumFrame) {
+        if (theme == MusicTheme.SABER) {
+            val next = if (frame.playing && frame.hasSignal) frame.audioPulse else 0f
+            if (next != pulse) {
+                pulse = next
+                invalidate()
+            }
+            return
+        }
         if (!frame.hasSignal && pulse == 0f && !frame.playing) return
         val nextPhase = frame.animMs % 12000 / 12000f * 360
         if (ringColors != null) {
@@ -119,8 +136,47 @@ internal class FutureSignal(context: Context, private val theme: MusicTheme,
         val s = minOf(w,h)
         val mid = h / 2f
         p.color = color
+        if (theme == MusicTheme.SABER) {
+            // A reflected crown above the lake. Leave the compact emblem clear at small sizes.
+            val saved = c.save()
+            c.translate(w * .5f, mid)
+            c.scale(s, s)
+            p.strokeWidth = if (compact) .082f else .049f
+            p.strokeCap = Paint.Cap.ROUND
+            p.color = 0xFFFFDA83.toInt()
+            val top = if (compact) -.38f else -.32f - .09f * pulse
+            for (side in -1..1 step 2) {
+                c.drawLine(0f, top, side * .18f, -.04f, p)
+                c.drawLine(side * .18f, -.04f, side * .39f, -.22f, p)
+                c.drawLine(side * .39f, -.22f, side * .31f, .11f, p)
+            }
+            c.drawLine(-.31f, .11f, .31f, .11f, p)
+            p.color = 0xFF8FF4DF.toInt()
+            val ripple = .25f + .12f * pulse
+            c.drawLine(-ripple, .25f, ripple, .25f, p)
+            if (!compact) {
+                c.drawLine(-ripple * .55f, .36f, ripple * .55f, .36f, p)
+                c.drawCircle(0f, -.02f, .046f + .025f * pulse, p)
+            }
+            c.restoreToCount(saved)
+            return
+        }
         if (compact) {
-            if (theme.artworkBehindHeader) {
+            if (theme == MusicTheme.TREASURY) {
+                val saved = c.save()
+                c.translate(w * .5f, mid)
+                p.strokeCap = Paint.Cap.SQUARE
+                repeat(4) { i ->
+                    val radius = s * (if (i % 2 == 0) .42f else .31f)
+                    p.strokeWidth = s * .073f
+                    c.drawLine(-radius, 0f, radius, 0f, p)
+                    c.rotate(45f)
+                }
+                c.drawCircle(0f, 0f, s * .21f, p)
+                p.color = theme.secondary
+                c.drawCircle(0f, 0f, s * .108f, p)
+                c.restoreToCount(saved)
+            } else if (theme.artworkBehindHeader) {
                 p.strokeWidth = s * .19f
                 repeat(3) {
                     p.color = if (it == 2) theme.secondary else color
@@ -146,7 +202,7 @@ internal class FutureSignal(context: Context, private val theme: MusicTheme,
                     210f + i*20f + pulse*23f, false,p)
             }
             p.style = Paint.Style.FILL
-            p.color = color
+            p.color = if (theme == MusicTheme.TREASURY) 0xFFFF5950.toInt() else color
             c.drawCircle(w*.5f,mid,s*.044f,p)
         } else {
             val step = w / peaks.size

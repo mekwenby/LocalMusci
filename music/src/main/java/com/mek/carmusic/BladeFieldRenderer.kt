@@ -2,34 +2,22 @@ package com.mek.carmusic
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.RectF
-import android.graphics.Shader
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
 /** A sunset seen through turning wheels, with a separate, frequency-lit foreground. */
-internal class BladeFieldRenderer(private val bitmap: Bitmap? = null) : LyraClassicRenderer() {
-    private val image = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val crop = RectF()
-    private val sky = Paint()
+internal class BladeFieldRenderer(bitmap: Bitmap? = null) : BladeSceneRenderer(bitmap) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-    }
-    private val light = Paint().apply {
-        shader = RadialGradient(0f, 0f, 1f, intArrayOf(0xFFFFF9C9.toInt(), 0xBFFF8D24.toInt(), 0x00FE2A0A),
-            floatArrayOf(0f, .28f, 1f), Shader.TileMode.CLAMP)
     }
     private val cog = Path().apply {
         fillType = Path.FillType.EVEN_ODD
@@ -94,22 +82,9 @@ internal class BladeFieldRenderer(private val bitmap: Bitmap? = null) : LyraClas
     private val expanded = Array(3) { Field() }
     private val goldLines = FloatArray(48 * 4)
     private val blueLines = FloatArray(48 * 4)
-    private val sparks = FloatArray(48 * 4)
     private val current = Path()
-    private var u = 1f
 
-    override fun resize() {
-        u = max(.6f, side * .0017f)
-        bitmap?.let {
-            val scale = max(w / it.width, h / it.height)
-            val x = (w - it.width * scale) * .5f
-            val y = (h - it.height * scale) * .58f
-            crop.set(x, y, x + it.width * scale, y + it.height * scale)
-        }
-        sky.shader = LinearGradient(0f, 0f, 0f, h,
-            intArrayOf(0xFF120D20.toInt(), 0xFF782232.toInt(), 0xFFD74B25.toInt(), 0xFFFFBC52.toInt(),
-                0xFFB1351F.toInt(), 0xFF571423.toInt(), 0xFF0F0A17.toInt()),
-            floatArrayOf(0f, .31f, .50f, .58f, .60f, .69f, 1f), Shader.TileMode.CLAMP)
+    override fun layoutScene() {
         layoutField(normal, false)
         layoutField(expanded, true)
     }
@@ -162,10 +137,7 @@ internal class BladeFieldRenderer(private val bitmap: Bitmap? = null) : LyraClas
         }
     }
 
-    override fun render(canvas: Canvas, frame: SpectrumFrame) {
-        val detail = if (compact) 0 else frame.detail.coerceIn(0, 2)
-        if (bitmap != null && !bitmap.isRecycled) canvas.drawBitmap(bitmap, null, crop, image)
-        else canvas.drawRect(0f, 0f, w, h, sky)
+    override fun drawScene(canvas: Canvas, frame: SpectrumFrame, detail: Int) {
         val horizon = h * .60f
         val scale = side * if (openStage) 1.12f else 1f
         if (detail == 2) gear(canvas, w * .62f, h * .19f, scale * .124f, t * 5.1f, 69)
@@ -175,7 +147,6 @@ internal class BladeFieldRenderer(private val bitmap: Bitmap? = null) : LyraClas
         glow(canvas, w * .5f, horizon, w * .62f, h * (.081f + .08f * beat), flare)
         drawBlades(canvas, frame, detail)
         drawCurrents(canvas, frame, horizon, detail)
-        drawSparks(canvas, frame, detail)
     }
 
     private fun gear(canvas: Canvas, x: Float, y: Float, radius: Float, angle: Float, alpha: Int) {
@@ -261,34 +232,4 @@ internal class BladeFieldRenderer(private val bitmap: Bitmap? = null) : LyraClas
             glow(canvas, x, y, w * .26f, u * 4f, power)
         }
     }
-
-    private fun drawSparks(canvas: Canvas, frame: SpectrumFrame, detail: Int) {
-        var n = 0
-        for (i in 0 until spectrumCount(detail, 48, 28, 12)) {
-            val seed = fraction(i * .41421f)
-            val life = fraction(i * .75488f + t * (.075f + .095f * seed))
-            val y = h * (.71f - life * (.25f + .37f * seed))
-            val x = w * fraction(i * .61803f + life * .12f + .026f * sin(t * .81f + i))
-            if (x > .22f * w && x < .78f * w && lyricOpacity(frame, y) < .6f) continue
-            val streak = u * (1.3f + 3f * seed + 6f * hit) * (1f - life)
-            sparks[n++] = x
-            sparks[n++] = y
-            sparks[n++] = x - streak * .54f
-            sparks[n++] = y + streak
-        }
-        line.color = withAlpha(0xFFFFCA71.toInt(), (136f + 114f * high).toInt())
-        line.strokeWidth = u * (1.15f + .86f * hit)
-        canvas.drawLines(sparks, 0, n, line)
-    }
-
-    private fun glow(canvas: Canvas, x: Float, y: Float, width: Float, height: Float, opacity: Float) {
-        val saved = canvas.save()
-        canvas.translate(x, y)
-        canvas.scale(width, height)
-        light.alpha = opacity.toInt().coerceIn(0, 255)
-        canvas.drawRect(-1f, -1f, 1f, 1f, light)
-        canvas.restoreToCount(saved)
-    }
-
-    private fun fraction(v: Float) = v - floor(v)
 }

@@ -100,7 +100,10 @@ class LedStageView(
     private var controlsTop = 0f
 
     private val topScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val centerScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val centerScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // These scenes already attenuate highlights around the active lyric.
+        if (spectrumStyle.edgeToEdge && spectrumStyle != SpectrumStyle.BLADE_FIELD) alpha = 148
+    }
     private val bottomScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spotlightDarkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spotlightAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -168,7 +171,7 @@ class LedStageView(
         val canonicalBand = dp(210f)
         spotlightDarkPaint.shader = LinearGradient(
             0f, 0f, 0f, canonicalBand,
-            intArrayOf(Color.TRANSPARENT, Color.argb(90, 0, 0, 0), Color.TRANSPARENT),
+            intArrayOf(Color.TRANSPARENT, Color.argb(if (spectrumStyle.isSaberScene) 148 else 90, 0, 0, 0), Color.TRANSPARENT),
             floatArrayOf(0f, .5f, 1f),
             Shader.TileMode.CLAMP,
         )

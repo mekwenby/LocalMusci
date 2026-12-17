@@ -118,6 +118,7 @@ class MainActivity : Activity() {
     private var ledStage: LedStageView? = null
     private var ledPalette: LedPalette? = null
     private var spectrumStyle = SpectrumStyle.SPRING
+    private var songSpectrumLabel: TextView? = null
     private var lyricMode = LyricMode.SCROLL
     internal var selectedLyricAppearance = LyricAppearance()
         private set
@@ -187,7 +188,7 @@ class MainActivity : Activity() {
         VisualClock.policy.mode = PerformanceMode.fromPersisted(prefs.getString(PerformanceMode.KEY, null))
         orbitalMode = OrbitalMode.entries.firstOrNull { it.name == prefs.getString("orbital_mode", null) } ?: OrbitalMode.MOON
         trailColor = TrailColor.entries.firstOrNull { it.name == prefs.getString("trail_color", null) } ?: TrailColor.GREEN
-        spectrumStyle = theme.spectrumSelection(prefs.getString(theme.spectrumKey, null))
+        spectrumStyle = selectedSpectrum()
         // Only new installs start in two-line mode. Preserve the implied default of older installs.
         lyricMode = if (prefs.all.isEmpty()) LyricMode.DUAL
             else LyricMode.fromPersisted(prefs.getString("lyric_mode", null))
@@ -347,7 +348,7 @@ class MainActivity : Activity() {
         root.setOnApplyWindowInsetsListener { view, insets ->
             val safe = insets.getInsets(WindowInsets.Type.displayCutout())
             // Edge-to-edge artwork may extend behind the cutout while controls stay below it.
-            val fullSky = ledStage?.spectrumStyle == SpectrumStyle.BLADE_FIELD
+            val fullSky = ledStage?.spectrumStyle?.edgeToEdge == true
             val headerInset = if (!fullSky && theme.artworkBehindHeader) safe.top else 0
             view.setPadding(safe.left, if (fullSky) 0 else safe.top - headerInset, safe.right, safe.bottom)
             pageHost.setPadding(0, headerInset, 0, 0)
@@ -408,6 +409,7 @@ class MainActivity : Activity() {
         pauseIcon = null; favoriteIcon = null
         modeIcon = null; seek = null; elapsedView = null; durationView = null; lyricViews = emptyList()
         draggingSeek = false; immersiveHost = null; futureArt = null
+        songSpectrumLabel = null
         fullscreenLyricsView = null; fullscreenCover = null; albumCover = null; flatArtwork = null; ledStage = null; ledPalette = null
         libraryAdapter = null; libraryCount = null; librarySummary = null; libraryHeading = null; librarySortIcon = null; libraryEmpty = null
         miniTitle = null; miniArtist = null; miniCover = null; miniPause = null; miniProgress = null; miniTime = null
@@ -1246,6 +1248,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun posterView(option: MusicTheme, preview: Boolean): ImageView = when (option) {
+        MusicTheme.BLADE_WORLD -> BladePoster(this, preview)
+        MusicTheme.TREASURY -> TreasuryPoster(this, preview)
+        MusicTheme.SABER -> SaberPoster(this, preview)
+        else -> error("No poster for $option")
+    }
+
     private fun buildPlayer() {
         val led = fullscreenLyrics
         val palette = if (led) spectrumStyle.fixedPalette else null
@@ -1253,18 +1262,27 @@ class MainActivity : Activity() {
         val body = contentPage()
         val future = !led && theme.playerArtwork == PlayerArtworkStyle.FUTURE
         val blade = !led && theme == MusicTheme.BLADE_WORLD
+        val treasury = !led && theme == MusicTheme.TREASURY
+        val saber = !led && theme == MusicTheme.SABER
+        val poster = !led && theme.hasPoster
+        val showSongScene = !led && theme.hasSongSpectra
         if (future) body.clipToPadding = false
         val art = if (future) FutureArtworkView(this, theme, orbitalMode, trailColor).apply {
-            tag = if (blade) "blade_pulse" else "future_artwork"
+            tag = when {
+                blade -> "blade_pulse"
+                treasury -> "treasury_pulse"
+                saber -> "saber_pulse"
+                else -> "future_artwork"
+            }
             contentDescription = "播放主题，点击打开全屏歌词"
             isClickable = true
             isFocusable = true
             setOnClickListener { showFullscreenLyrics(true) }
             futureArt = this
         } else null
-        val headerArt = if (blade) BladePoster(this).apply {
+        val headerArt = if (poster) posterView(theme, preview = false).apply {
             tag = "future_artwork"
-            contentDescription = "无限剑制，点击打开全屏歌词"
+            contentDescription = "${theme.label}，点击打开全屏歌词"
             setOnClickListener { showFullscreenLyrics(true) }
         } else art
         var fullscreenHeader: View? = null
@@ -1291,7 +1309,7 @@ class MainActivity : Activity() {
         val accent = palette?.accent ?: playerAccent
         if (led) body.setPadding(dp(18), dp(12), dp(18), dp(26))
         else if (apple) body.setPadding(dp(32), dp(17), dp(32), dp(20))
-        if (led && spectrumStyle == SpectrumStyle.BLADE_FIELD) {
+        if (led && spectrumStyle.edgeToEdge) {
             body.setOnApplyWindowInsetsListener { controls, insets ->
                 val top = insets.getInsets(WindowInsets.Type.displayCutout()).top
                 controls.setPadding(dp(18), dp(12) + top, dp(18), dp(26))
@@ -1336,12 +1354,17 @@ class MainActivity : Activity() {
                 setTrackDuration(state.durationMs)
                 setPlaying(state.isPlaying)
             }
-            body.addView(fullscreenLyricsView, LinearLayout.LayoutParams(-1, 0, 1f))
+            // Only the treasury stage reserves a separate strip below the lyrics.
+            val separateScene = spectrumStyle.isTreasuryScene && lyricMode != LyricMode.SPECTRUM_ONLY
+            body.addView(fullscreenLyricsView, LinearLayout.LayoutParams(-1, 0, if (separateScene) .63f else 1f))
+            val sceneSpace = if (separateScene) Space(this).also {
+                body.addView(it, LinearLayout.LayoutParams(-1, 0, .37f))
+            } else null
             val lyricStage = ledStage
             val lyricsPage = fullscreenLyricsView
             if (lyricStage != null && lyricsPage != null) {
                 // The body and the stage share an origin. Follow the actual controls, including font scaling.
-                lyricsPage.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
+                (sceneSpace ?: lyricsPage).addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
                     lyricStage.setLyricsBottom(bottom)
                 }
                 lyricStage.lyricAnchorSource = LedStageView.LyricAnchorSource { out ->
@@ -1359,7 +1382,12 @@ class MainActivity : Activity() {
             if (future) tools.addView(FutureSignal(this, theme, accent, true),
                 LinearLayout.LayoutParams(dp(29), dp(30)).apply { rightMargin = dp(10) })
             if (apple) tools.addView(iconButton("chevron-down", "收起播放器", 48, ink) { switchPage(0) })
-            tools.addView(text("正在播放", if (apple || future) 20f else 26f, ink, true).apply {
+            tools.addView(text(if (showSongScene) theme.label else "正在播放", if (apple || future) 20f else 26f,
+                if (showSongScene) accent else ink, true).apply {
+                if (showSongScene) {
+                    letterSpacing = .09f
+                    setShadowLayer(dp(4).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+                }
                 maxLines = 1; ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, -2, 1f))
             fun tool(label: String, symbol: String, action: () -> Unit): View {
@@ -1375,8 +1403,8 @@ class MainActivity : Activity() {
             tools.addView(tool("加入歌单", "playlist-add") {
                 state.track?.let { addToPlaylistDialog(listOf(it.id)) } ?: toast("先从音乐库选择歌曲")
             })
-            tools.addView(tool("队列", "queue") { queueDialog() }.apply {
-                if (apple) { tag = "播放队列"; contentDescription = "播放队列" }
+            tools.addView(tool(if (treasury) "宝库" else "队列", "queue") { queueDialog() }.apply {
+                if (apple || treasury) { tag = "播放队列"; contentDescription = "播放队列" }
             }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
             body.addView(tools)
             body.addView(space(10))
@@ -1389,7 +1417,7 @@ class MainActivity : Activity() {
                         setOnClickListener { showFullscreenLyrics(true) }
                         addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, _ ->
                             val inset = pageHost.paddingTop
-                            val h = bottom + (if (blade) 0 else dp(55)) + inset
+                            val h = bottom + (if (poster) 0 else dp(55)) + inset
                             val params = headerArt.layoutParams as FrameLayout.LayoutParams
                             if (params.height != h || params.topMargin != -inset) {
                                 params.topMargin = -inset
@@ -1399,7 +1427,7 @@ class MainActivity : Activity() {
                         }
                     }
                     body.addView(space, LinearLayout.LayoutParams(-1, 0, 1f))
-                    if (blade) body.addView(art, LinearLayout.LayoutParams(-1, dp(34)))
+                    if (poster) body.addView(art, LinearLayout.LayoutParams(-1, dp(34)))
                 } else {
                     body.addView(art, LinearLayout.LayoutParams(-1, 0, 1f).apply {
                         leftMargin = -body.paddingLeft
@@ -1497,8 +1525,26 @@ class MainActivity : Activity() {
                 art.onFrame = { frame ->
                     signal.sample(frame)
                     if (blade) (pauseIcon?.background as? BladePlayFace)?.pulse(frame.audioPulse)
+                    if (treasury) (pauseIcon?.background as? TreasuryPlayFace)?.pulse(frame.audioPulse)
+                    if (saber) (pauseIcon?.background as? SaberPlayFace)?.pulse(frame.audioPulse)
                 }
-                band.addView(signal, LinearLayout.LayoutParams(dp(if (theme == MusicTheme.CITY) 112 else 74), dp(62)))
+                if (showSongScene) {
+                    val scenes = vertical().apply {
+                        gravity = Gravity.CENTER
+                        tag = if (saber) "saber_scene" else "treasury_scene"
+                        contentDescription = "选择本曲频谱"
+                        ripple(this)
+                        setOnClickListener { spectrumStyleDialog() }
+                    }
+                    scenes.addView(signal, LinearLayout.LayoutParams(dp(46), dp(44)))
+                    songSpectrumLabel = text(spectrumStyle.shortLabel, 13f, accent).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                    scenes.addView(songSpectrumLabel, LinearLayout.LayoutParams(-1, -2))
+                    band.addView(scenes, LinearLayout.LayoutParams(dp(92), dp(74)))
+                } else band.addView(signal, LinearLayout.LayoutParams(dp(if (theme == MusicTheme.CITY) 112 else 74), dp(62)))
                 body.addView(band, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(if (theme.artworkBehindHeader) 0 else 19) })
                 if (theme == MusicTheme.TRAILS) addStage()
                 else body.addView(View(this).apply { setBackgroundColor(withAlpha(muted, 62)) },
@@ -1537,7 +1583,7 @@ class MainActivity : Activity() {
         val progressRow = horizontal()
         val peek = SeekPreview(pageHost, scale)
         val rail = if (palette != null || apple) withAlpha(muted, 116) else blend(theme.background, ink, .23f)
-        seek = PlayerTimeline(this, accent, rail, scale, if (future) theme else null).apply {
+        seek = PlayerTimeline(this, accent, rail, scale, if (future || theme.hasSongSpectra) theme else null).apply {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar) {
                     draggingSeek = true
@@ -1584,6 +1630,8 @@ class MainActivity : Activity() {
                 (theme == MusicTheme.TRAILS && (key.icon == "previous" || key.icon == "next")))
             key.background = when {
                 blade && deckKey && primary -> BladePlayFace()
+                theme == MusicTheme.TREASURY && buttonStyle == "AUTO" && primary -> TreasuryPlayFace()
+                theme == MusicTheme.SABER && buttonStyle == "AUTO" && primary -> SaberPlayFace()
                 deckKey -> theme.instrumentButton(primary, false, accent, scale * resources.displayMetrics.density)
                 mechanical -> theme.cassetteKey(dp(if (primary) 20 else 15).toFloat(), primary)
                 primary -> GradientDrawable().apply {
@@ -1660,6 +1708,18 @@ class MainActivity : Activity() {
         val changedTrack = state.track?.id != next.track?.id || state.track?.coverPath != next.track?.coverPath
         val playingChanged = state.isPlaying != next.isPlaying
         state = next
+        if (changedSong && theme.hasSongSpectra) {
+            val selected = selectedSpectrum()
+            if (selected != spectrumStyle) {
+                spectrumStyle = selected
+                songSpectrumLabel?.text = selected.shortLabel
+                if (ledStage != null) {
+                    // renderPage binds the new track too, with the new palette and lyric anchor.
+                    renderPage()
+                    return
+                }
+            }
+        }
         if (changedTrack || playingChanged) updateVisibleTrackRows()
         val songTitle = next.track?.title ?: "选择一首歌曲"
         if (titleView?.text != songTitle) titleView?.text = songTitle
@@ -1708,7 +1768,11 @@ class MainActivity : Activity() {
         }
         favoriteIcon?.apply {
             icon = if (next.track?.let { repository.isFavorite(it.id) } == true) "heart-filled" else "heart"
-            tint = if (icon == "heart-filled") ledMode?.hot ?: playerAccent else ledMode?.text ?: theme.playerText
+            tint = when {
+                icon != "heart-filled" -> ledMode?.text ?: theme.playerText
+                theme.hasSongSpectra -> theme.secondary
+                else -> ledMode?.hot ?: playerAccent
+            }
         }
         if (theme == MusicTheme.APPLE_MUSIC && backdropCoverPath != next.track?.coverPath) {
             val path = next.track?.coverPath
@@ -1917,7 +1981,8 @@ class MainActivity : Activity() {
                 super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST))
             }
         }.apply { divider = null; dividerHeight = dp(5); cacheColorHint = theme.panel }
-        val dialog = dialogBuilder("播放队列 · ${queue.size} 首").setView(list).setNegativeButton("关闭", null).create()
+        val title = if (theme == MusicTheme.TREASURY) "宝库" else "播放队列"
+        val dialog = dialogBuilder("$title · ${queue.size} 首").setView(list).setNegativeButton("关闭", null).create()
         list.adapter = object : BaseAdapter() {
             override fun getCount() = queue.size
             override fun getItem(position: Int) = queue[position]
@@ -1925,7 +1990,9 @@ class MainActivity : Activity() {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View = vertical().apply {
                 setPadding(dp(20), dp(15), dp(20), dp(15)); minimumHeight = dp(70)
                 addView(text("${if (position == state.queueIndex) "▶  " else ""}${queue[position].title}", 19f, if (position == state.queueIndex) theme.accent else theme.text, position == state.queueIndex))
-                addView(text(queue[position].artist, 13f, theme.muted).apply { setPadding(0, dp(6), 0, 0) })
+                val track = queue[position]
+                val credit = if (theme.hasSongSpectra) "${track.artist} · ${selectedSpectrum(track.id).shortLabel}" else track.artist
+                addView(text(credit, 13f, theme.muted).apply { setPadding(0, dp(6), 0, 0) })
                 ripple(this); setOnClickListener { if (queue[position].available) { playback.queueJump(position); dialog.dismiss() } else toast("此歌曲的来源未连接") }
             }
         }
@@ -2048,7 +2115,21 @@ class MainActivity : Activity() {
         showPreparedDialog(dialog, .94f, (resources.displayMetrics.heightPixels * .90f).toInt())
     }
 
+    private fun selectedSpectrum(trackId: Long? = state.track?.id): SpectrumStyle {
+        val prefs = getSharedPreferences("music_ui", MODE_PRIVATE)
+        trackId?.let(theme::songSpectrumKey)?.let { key ->
+            val saved = prefs.getString(key, null)
+            if (saved != null) SpectrumStyle.entries.firstOrNull { it.name == saved }?.let { return it }
+        }
+        return theme.spectrumSelection(prefs.getString(theme.spectrumKey, null))
+    }
+
     private fun spectrumStyleDialog() {
+        // Capture the song now. Playback may advance while the picker is open.
+        val song = state.track?.takeIf { theme.hasSongSpectra }
+        val songKey = song?.let { theme.songSpectrumKey(it.id) }
+        val prefs = getSharedPreferences("music_ui", MODE_PRIVATE)
+        val defaultStyle = selectedSpectrum(null)
         var pendingStyle = spectrumStyle
         val holder = vertical().apply { setPadding(dp(15), dp(4), dp(15), dp(15)) }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(holder) }
@@ -2068,17 +2149,31 @@ class MainActivity : Activity() {
             }
         }
 
-        SpectrumStyle.entries.forEach { style ->
+        if (song != null) {
+            holder.addView(text("应用到《${song.title}》 · 主题默认「${defaultStyle.shortLabel}」", 14f, theme.muted).apply {
+                setPadding(dp(5), dp(4), dp(5), dp(6))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        val choices = when (theme) {
+            MusicTheme.TREASURY -> SpectrumStyle.entries.sortedBy { !it.isTreasuryScene }
+            MusicTheme.SABER -> SpectrumStyle.entries.sortedBy { !it.isSaberScene }
+            else -> SpectrumStyle.entries
+        }
+        choices.forEach { style ->
             val section = when (style) {
                 SpectrumStyle.SPRING -> "四季"
                 SpectrumStyle.LED_EQUALIZER -> "经典频谱"
                 SpectrumStyle.LYRA_DYNAMIC -> "LyraFlow 演唱会"
-                SpectrumStyle.BLADE_FIELD -> "主题频谱"
+                SpectrumStyle.BLADE_RIDGE -> "无限剑制"
+                SpectrumStyle.TREASURY_GATES -> "王之财宝"
+                SpectrumStyle.SABER_LIGHT -> "誓约胜利"
                 else -> null
             }
             if (section != null) {
                 holder.addView(text(section, 19f, bold = true).apply {
-                    setPadding(dp(5), dp(if (style == SpectrumStyle.SPRING) 4 else 14), dp(5), dp(8))
+                    setPadding(dp(5), dp(if (style == choices.first()) 4 else 14), dp(5), dp(8))
                 })
             }
             val palette = style.fixedPalette
@@ -2110,19 +2205,26 @@ class MainActivity : Activity() {
             holder.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
 
-        val dialog = dialogBuilder("频谱动效")
+        fun save(asDefault: Boolean) {
+            prefs.edit().apply {
+                if (asDefault || songKey == null) putString(theme.spectrumKey, pendingStyle.name)
+                if (songKey != null) {
+                    if (asDefault || pendingStyle == defaultStyle) remove(songKey)
+                    else putString(songKey, pendingStyle.name)
+                }
+            }.apply()
+            val active = selectedSpectrum()
+            if (active != spectrumStyle) {
+                spectrumStyle = active
+                renderPage()
+            }
+        }
+        val builder = dialogBuilder("频谱动效")
             .setView(scroll)
             .setNegativeButton("取消", null)
-            .setPositiveButton("应用") { _, _ ->
-                if (pendingStyle != spectrumStyle) {
-                    spectrumStyle = pendingStyle
-                    getSharedPreferences("music_ui", MODE_PRIVATE).edit()
-                        .putString(theme.spectrumKey, spectrumStyle.name)
-                        .apply()
-                    renderPage()
-                }
-            }
-            .create()
+            .setPositiveButton("应用") { _, _ -> save(false) }
+        if (songKey != null) builder.setNeutralButton("设为默认") { _, _ -> save(true) }
+        val dialog = builder.create()
         showPreparedDialog(dialog, .93f, (resources.displayMetrics.heightPixels * .88f).toInt())
     }
 
@@ -2216,7 +2318,7 @@ class MainActivity : Activity() {
                     PlayerArtworkStyle.VINYL -> sample.addView(
                         RecordView(this@MainActivity).apply { this.theme = option }, FrameLayout.LayoutParams(-1, -1))
                     PlayerArtworkStyle.FUTURE -> sample.addView(
-                        if (option == MusicTheme.BLADE_WORLD) BladePoster(this@MainActivity, preview = true)
+                        if (option.hasPoster) posterView(option, preview = true)
                         else FutureArtworkView(this@MainActivity, option, orbitalMode, trailColor, true),
                         FrameLayout.LayoutParams(-1, -1))
                     PlayerArtworkStyle.FLAT_COVER -> sample.addView(
@@ -2235,7 +2337,7 @@ class MainActivity : Activity() {
                     dialog.dismiss()
                     if (theme != option) {
                         theme = option
-                        spectrumStyle = theme.spectrumSelection(prefs.getString(theme.spectrumKey, null))
+                        spectrumStyle = selectedSpectrum()
                         prefs.edit().putString("theme", option.name).apply()
                         buildShell()
                         toast("已切换为${option.label}")

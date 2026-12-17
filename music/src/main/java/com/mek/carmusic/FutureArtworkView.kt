@@ -36,6 +36,8 @@ internal class FutureArtworkView(
         MusicTheme.ORBITAL -> OrbitalArtwork(context, mode)
         MusicTheme.TRAILS -> NeonTrailsArtwork(color)
         MusicTheme.BLADE_WORLD -> BladePulseArtwork()
+        MusicTheme.TREASURY -> TreasuryPulseArtwork()
+        MusicTheme.SABER -> SaberPulseArtwork()
         else -> error("Unsupported artwork")
     }
     private val clockFace = theme == MusicTheme.ORBITAL && mode == OrbitalMode.CLOCK
