@@ -39,7 +39,6 @@ internal abstract class ReactiveStageRenderer : SpectrumRenderer {
     protected var hit = 0f
     protected var time = 0f
 
-    private val lyricShade = Paint()
     private var lastMs = -1L
     private var motion = 0.0
     private var bands = FloatArray(0)
@@ -66,11 +65,6 @@ internal abstract class ReactiveStageRenderer : SpectrumRenderer {
         val side = min(frame.width, frame.height)
         mini = side < frame.dp(125f)
         ink = max(.65f, min(frame.dp(1.4f), side * .0025f))
-        val bg = frame.palette.background
-        lyricShade.shader = RadialGradient(
-            0f, 0f, 1f, intArrayOf(withAlpha(bg, 228), withAlpha(bg, 201), withAlpha(bg, 0)),
-            floatArrayOf(0f, .62f, 1f), Shader.TileMode.CLAMP,
-        )
         configure(frame.palette)
     }
 
@@ -100,16 +94,8 @@ internal abstract class ReactiveStageRenderer : SpectrumRenderer {
 
         canvas.drawColor(frame.palette.background)
         canvas.save()
-        val center = top + halfHeight
-        canvas.translate(halfWidth, center)
+        canvas.translate(halfWidth, top + halfHeight)
         render(canvas, frame)
-        if (!solo && !mini) {
-            // Soften crossing lights beneath the current row, even while the user scrubs.
-            val offset = if (frame.anchorVisible) frame.anchorCenterY - center else 0f
-            canvas.translate(0f, offset)
-            canvas.scale(halfWidth * .97f, halfHeight * .55f)
-            canvas.drawRect(-1f, -1f, 1f, 1f, lyricShade)
-        }
         canvas.restore()
     }
 

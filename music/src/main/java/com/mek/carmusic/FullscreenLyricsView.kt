@@ -59,7 +59,7 @@ class FullscreenLyricsView @JvmOverloads constructor(
         gravity = Gravity.CENTER
         typeface = appearance.face
         setLineSpacing(dp(7).toFloat(), 1f)
-        setShadowLayer(dp(5).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+        setShadowLayer(dp(2).coerceAtLeast(1).toFloat(), 0f, 0f, Color.BLACK)
     }
 
     fun setAppearance(value: LyricAppearance) {
@@ -211,7 +211,6 @@ class FullscreenLyricsView @JvmOverloads constructor(
                     val zoom = if (isActivated || appearance.reducedMotion) 1f else if (leftAligned) .85f else .92f
                     scaleX = zoom
                     scaleY = zoom
-                    setShadowLayer(dp(if (isActivated) 9 else 5).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
                     if (leftAligned) {
                         val marker = GradientDrawable().apply {
                             setColor(if (isActivated) appearance.accentColor else Color.TRANSPARENT)
@@ -326,7 +325,7 @@ class FullscreenLyricsView @JvmOverloads constructor(
     /**
      * Writes the active row's center, top and bottom (window coordinates) into [out] and returns
      * true when the row is visible. While auto-follow is centering, the list center is used as a
-     * fallback; manual browsing hides the anchor so the stage does not spotlight the wrong line.
+     * fallback. During manual browsing, hide the anchor when the active row scrolls offscreen.
      */
     fun readActiveLineAnchor(out: FloatArray): Boolean {
         if (presentationMode == LyricMode.SPECTRUM_ONLY || inGap) return false

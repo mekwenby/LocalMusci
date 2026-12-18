@@ -2,6 +2,7 @@ package com.mek.carmusic
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.os.SystemClock
 import android.text.Layout
@@ -36,7 +37,6 @@ class LyricFocusView(
     private var lineEndMs = 0L
     private var words: LyricWordPainter? = null
     private val anchorLocation = IntArray(2)
-    private val plate = Paint(Paint.ANTI_ALIAS_FLAG)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var touchIndex = -1
     private var touchX = 0f
@@ -58,9 +58,6 @@ class LyricFocusView(
         var prior: Row? = null
         val height get() = layout.height * zoom
         val drawnHeight get() = layout.height * drawnZoom
-        val width = (0 until layout.lineCount).maxOfOrNull {
-            layout.getLineRight(it) - layout.getLineLeft(it)
-        } ?: 0f
     }
 
     private val rows = ArrayList<Row>(5)
@@ -271,7 +268,7 @@ class LyricFocusView(
             typeface = appearance.face
             textSize = base * scale * resources.displayMetrics.scaledDensity * fontSizePercent / 100f
             if (!animateScale) textSize *= ratio
-            setShadowLayer(dp(4f), 0f, dp(1f), 0xb3000000.toInt())
+            setShadowLayer(dp(2f), 0f, 0f, Color.BLACK)
         }
         // The upcoming row must wrap at exactly the same positions as the lead when it rises.
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, lineWidth)
@@ -359,25 +356,12 @@ class LyricFocusView(
                     row.drawnTop += sin(phase) * min(dp(4f), height * .021f) * t
                 }
             }
-            if (mode == LyricMode.CINEMA) drawPlate(canvas, row, alpha)
             drawRow(canvas, row, alpha, effective)
         }
         if (t >= 1f && transitionStartMs != 0L) finishTransition()
         if (playing && (t < 1f || floating || (timed && !appearance.reducedMotion && effective < lineEndMs))) {
             ticker.request()
         }
-    }
-
-    private fun drawPlate(canvas: Canvas, row: Row, alpha: Float) {
-        val pad = min(width * .064f, dp(12f))
-        val v = min(height * .056f, dp(5f))
-        val x = (width - row.width * row.drawnZoom) * .5f - pad
-        val y = row.drawnTop - v
-        val bottom = row.drawnTop + row.drawnHeight + v
-        val r = dp(4f)
-        plate.color = 0xff050813.toInt()
-        plate.alpha = (110 * alpha).toInt()
-        canvas.drawRoundRect(x, y, width - x, bottom, r, r, plate)
     }
 
     private fun drawRow(canvas: Canvas, row: Row, alpha: Float, effective: Long) {

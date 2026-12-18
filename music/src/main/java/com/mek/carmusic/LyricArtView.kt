@@ -189,7 +189,7 @@ internal class LyricArtView(
     private fun font(px: Float, default: Typeface): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = if (look.font == LyricFont.AUTO) default else look.face
         textSize = px * scale * resources.displayMetrics.scaledDensity * percent / 100f
-        setShadowLayer(max(1f, unit * 3f), 0f, unit, 0xC6000000.toInt())
+        setShadowLayer(max(1f, unit * 1.25f), 0f, 0f, Color.BLACK)
     }
 
     /** Keep all lines, reducing size on measured overflow instead of truncating a wrapped verse. */

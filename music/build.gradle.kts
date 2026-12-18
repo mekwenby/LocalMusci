@@ -15,8 +15,8 @@ android {
         applicationId = "com.mek.carmusic"
         minSdk = 30
         targetSdk = 35
-        versionCode = 42
-        versionName = "2.6.1"
+        versionCode = 43
+        versionName = "2.6.2"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

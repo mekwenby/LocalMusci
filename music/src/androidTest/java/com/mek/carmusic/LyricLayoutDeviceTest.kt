@@ -7,8 +7,10 @@ import android.graphics.Paint
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import androidx.media3.common.util.UnstableApi
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,6 +22,62 @@ import org.junit.runner.RunWith
 class LyricLayoutDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+
+    @UnstableApi
+    @Test fun lyricsLeaveTheSpectrumUnshadedBetweenTheControls() = onMain {
+        withSurface { bitmap ->
+            val canvas = Canvas(bitmap)
+            fun middle() = IntArray(bitmap.width * (bitmap.height / 3)).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, bitmap.height / 4, bitmap.width, bitmap.height / 3)
+            }
+            for (style in listOf(SpectrumStyle.SABER_LIGHT, SpectrumStyle.TIME_TUNNEL)) {
+                val frame = SpectrumFrame().apply {
+                    width = bitmap.width.toFloat()
+                    height = bitmap.height.toFloat()
+                    density = context.resources.displayMetrics.density
+                    detail = VisualClock.policy.detail
+                    palette = style.fixedPalette
+                }
+                val renderer = SpectrumRenderers.create(style, context)
+                renderer.onSizeChanged(frame)
+                renderer.draw(canvas, frame)
+                val unshaded = middle()
+                // Moving the current line must not drag a shaded band across either scene.
+                frame.anchorVisible = true
+                frame.anchorCenterY = frame.height * .3f
+                frame.anchorTop = frame.height * .25f
+                frame.anchorBottom = frame.height * .35f
+                renderer.draw(canvas, frame)
+                assertArrayEquals("$style anchor", unshaded, middle())
+
+                bitmap.eraseColor(Color.TRANSPARENT)
+                val stage = LedStageView(context, style.fixedPalette, 1f, style)
+                stage.sizeTo(bitmap)
+                stage.lyricAnchorSource = LedStageView.LyricAnchorSource { out ->
+                    out[0] = frame.anchorCenterY
+                    out[1] = frame.anchorTop
+                    out[2] = frame.anchorBottom
+                    true
+                }
+                stage.refreshAnchor()
+                stage.draw(canvas)
+                assertArrayEquals(style.name, unshaded, middle())
+            }
+        }
+    }
+
+    @Test fun subtitlesLeaveTheGapBetweenWordsTransparent() = onMain {
+        withSurface { bitmap ->
+            val page = FullscreenLyricsView(context, lyricMode = LyricMode.CINEMA)
+            page.setLyrics(Lyrics(listOf(LyricLine(0, "M\u2003M"))), false)
+            page.updatePosition(1_000)
+            page.sizeTo(bitmap)
+            page.draw(Canvas(bitmap))
+            val anchor = FloatArray(3)
+            assertTrue(page.readActiveLineAnchor(anchor))
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(bitmap.width / 2, anchor[0].toInt()))
+        }
+    }
 
     @Test fun optionalBreakDoesNotReplacePresentationOrHideTheFollowingLine() = onMain {
         val page = FullscreenLyricsView(context, MusicTheme.MINIMAL, 1f, LyricMode.DUAL)

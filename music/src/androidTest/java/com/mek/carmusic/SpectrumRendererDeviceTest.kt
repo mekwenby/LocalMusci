@@ -56,6 +56,32 @@ class SpectrumRendererDeviceTest {
         for (style in saberStyles) verifyScenePlayback(style)
     }
 
+    @Test fun saberLightResetsItsBatchesWhenSwitchingQualityAndLayout() {
+        val style = SpectrumStyle.SABER_LIGHT
+        val renderer = SpectrumRenderers.create(style, context)
+        val frame = newFrame(style, fullscreen).apply {
+            beatEnv = 1f
+            setBands(FloatArray(BAND_COUNT) { 1f })
+        }
+        prepare(renderer, fullscreen, frame)
+        // Fill every beam to its maximum segment count, then switch to shorter, sparser fans.
+        val full = draw(renderer, fullscreen, frame)
+        for (solo in listOf(true, false)) {
+            frame.spectrumOnly = solo
+            for (detail in 0..2) {
+                frame.detail = detail
+                frame.setBands(FloatArray(BAND_COUNT) { if (it % 7 == 0) 1f else 0f })
+                val fresh = SpectrumRenderers.create(style, context)
+                prepare(fresh, fullscreen, frame)
+                assertArrayEquals("Stale light geometry at detail=$detail solo=$solo",
+                    draw(fresh, fullscreen, frame), draw(renderer, fullscreen, frame))
+            }
+        }
+        assertVisibleChange("Saber light bands with steady beat", full, draw(renderer, fullscreen, frame))
+        frame.setBands(FloatArray(BAND_COUNT) { 1f })
+        assertArrayEquals("Full fan after quality changes", full, draw(renderer, fullscreen, frame))
+    }
+
     private fun verifyScenePlayback(style: SpectrumStyle) {
         val frame = newFrame(style, fullscreen).apply {
             level = .35f

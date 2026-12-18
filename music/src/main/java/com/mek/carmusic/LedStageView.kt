@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.os.SystemClock
 import android.view.View
@@ -14,12 +13,12 @@ import androidx.media3.common.util.UnstableApi
 /**
  * The fullscreen-lyrics backdrop host. It owns the analyzer, the display smoothing, the beat
  * envelope, the lyric anchor and the animation clock; a [SpectrumRenderer] draws the selected
- * style and the host adds shared readability scrims and the active-line spotlight.
+ * style and the host shades just the header and transport controls. Lyrics carry their own shadows.
  */
 @UnstableApi
 class LedStageView(
     context: Context,
-    private val palette: LedPalette,
+    palette: LedPalette,
     private val scale: Float,
     val spectrumStyle: SpectrumStyle = SpectrumStyle.SPRING,
     private val spectrumOnly: Boolean = false,
@@ -100,13 +99,7 @@ class LedStageView(
     private var controlsTop = 0f
 
     private val topScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val centerScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        // These scenes already attenuate highlights around the active lyric.
-        if (spectrumStyle.edgeToEdge && spectrumStyle != SpectrumStyle.BLADE_FIELD) alpha = 148
-    }
     private val bottomScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val spotlightDarkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val spotlightAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     init {
         tag = "led_stage"
@@ -156,28 +149,12 @@ class LedStageView(
             null,
             Shader.TileMode.CLAMP,
         )
-        centerScrimPaint.shader = RadialGradient(
-            0f, 0f, 1f,
-            intArrayOf(0xA0000000.toInt(), 0x92000000.toInt(), Color.TRANSPARENT),
-            floatArrayOf(0f, .62f, 1f),
-            Shader.TileMode.CLAMP,
-        )
         bottomScrimPaint.shader = LinearGradient(
             0f, controlsTop - heightF * .07f, 0f, heightF,
             intArrayOf(Color.TRANSPARENT, 0xA6000000.toInt(), 0xD8000000.toInt()),
             floatArrayOf(0f, .23f, 1f),
             Shader.TileMode.CLAMP,
         )
-        val canonicalBand = dp(210f)
-        val shade = if (spectrumStyle.isSaberScene || spectrumStyle.isTreasuryScene) 148 else 90
-        spotlightDarkPaint.shader = LinearGradient(
-            0f, 0f, 0f, canonicalBand,
-            intArrayOf(Color.TRANSPARENT, Color.argb(shade, 0, 0, 0), Color.TRANSPARENT),
-            floatArrayOf(0f, .5f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        spotlightAccentPaint.shader = RadialGradient(0f, 0f, 1f, palette.accent,
-            withAlpha(palette.accent, 0), Shader.TileMode.CLAMP)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -207,39 +184,8 @@ class LedStageView(
         renderedFrames++
 
         renderer.draw(canvas, frame)
-        drawChrome(canvas, frame)
-    }
-
-    private fun drawChrome(canvas: Canvas, frame: SpectrumFrame) {
         canvas.drawRect(0f, 0f, widthF, heightF * .16f, topScrimPaint)
         canvas.drawRect(0f, controlsTop - heightF * .07f, widthF, heightF, bottomScrimPaint)
-        if (!frame.spectrumOnly) {
-            canvas.save()
-            canvas.translate(widthF * .5f, controlsTop * .59f)
-            canvas.scale(widthF * .52f, controlsTop * .63f)
-            canvas.drawCircle(0f, 0f, 1f, centerScrimPaint)
-            canvas.restore()
-            if (frame.anchorVisible) drawLyricSpotlight(canvas, frame)
-        }
-    }
-
-    private fun drawLyricSpotlight(canvas: Canvas, frame: SpectrumFrame) {
-        val pad = dp(18f)
-        val top = (frame.anchorTop - pad).coerceIn(0f, heightF)
-        val bottom = (frame.anchorBottom + pad).coerceIn(0f, heightF)
-        val bandHeight = (bottom - top).coerceAtLeast(dp(90f))
-        val canonical = dp(210f)
-        canvas.save()
-        canvas.translate(0f, frame.anchorCenterY - bandHeight * .5f)
-        canvas.scale(1f, bandHeight / canonical)
-        canvas.drawRect(0f, 0f, widthF, canonical, spotlightDarkPaint)
-        // A pair of soft edge lights follows the current line without washing over the text.
-        spotlightAccentPaint.alpha = (30f + 24f * frame.beatEnv + 64f * frame.pulseEnv).toInt()
-        canvas.translate(0f, canonical * .5f)
-        canvas.scale(widthF * .32f, canonical * .5f)
-        canvas.drawCircle(0f, 0f, 1f, spotlightAccentPaint)
-        canvas.drawCircle(1f / .32f, 0f, 1f, spotlightAccentPaint)
-        canvas.restore()
     }
 
     private fun doFrame(frameTimeNanos: Long) {
@@ -283,7 +229,7 @@ class LedStageView(
         if (!playing) invalidate()
     }
 
-    private fun refreshAnchor() {
+    internal fun refreshAnchor() {
         val source = lyricAnchorSource
         if (source == null || !source.readAnchor(anchorWindow)) {
             anchorVisible = false
@@ -352,6 +298,4 @@ class LedStageView(
         super.onWindowVisibilityChanged(visibility)
         updateAnimation()
     }
-
-    private fun dp(value: Float): Float = value * scale * resources.displayMetrics.density
 }

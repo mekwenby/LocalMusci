@@ -2,15 +2,22 @@ package com.mek.carmusic
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Shader
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** 圣剑解放. The same bands climb the outer edges with lyrics and converge on the blade in solo. */
 internal class SaberLightRenderer(bitmap: Bitmap?) : LandscapeSceneRenderer(bitmap) {
+    private companion object {
+        const val MAX_SEGMENTS = 13
+    }
+
     private val amber = 0xFFFFAD21.toInt()
     private val gold = 0xFFFFDE71.toInt()
     private val ivory = 0xFFFFFFD9.toInt()
@@ -62,14 +69,29 @@ internal class SaberLightRenderer(bitmap: Bitmap?) : LandscapeSceneRenderer(bitm
     private val gem = Path().apply {
         moveTo(0f, -33f); lineTo(17f, -6f); lineTo(0f, 22f); lineTo(-17f, -6f); close()
     }
-    private val stream = Path()
-    private val flecks = Path()
-    private val reflections = FloatArray(96 * 4)
+    // Sample the narrow core and the amber halo together across each ribbon.
+    private val beam = Paint().apply {
+        shader = LinearGradient(-1f, 0f, 1f, 0f, intArrayOf(
+            0x00FFAD21, 0x48FFC45C, Color.WHITE, Color.WHITE, 0x48FFC45C, 0x00FFAD21,
+        ), floatArrayOf(0f, .40f, .46f, .54f, .60f, 1f), Shader.TileMode.CLAMP)
+    }
+    private val fineBeam = Paint().apply {
+        shader = LinearGradient(-1f, 0f, 1f, 0f, intArrayOf(0x00FFFFFF, Color.WHITE, Color.WHITE, 0x00FFFFFF),
+            floatArrayOf(0f, .28f, .72f, 1f), Shader.TileMode.CLAMP)
+    }
+    private val flare = Paint().apply {
+        shader = RadialGradient(0f, 0f, 1f, gold, withAlpha(gold, 0), Shader.TileMode.CLAMP)
+    }
     private val bands = FloatArray(48)
+    private val streams = LightQuads(bands.size * MAX_SEGMENTS)
+    private val tips = LightQuads(bands.size)
+    private val dots = FloatArray(bands.size * 3)
+    private val flecks = LightQuads(160)
+    private val reflections = FloatArray(96 * 4)
     private val seeds = FloatArray(256) { (it * .618034f + .21f) % 1f }
 
     override fun drawScene(canvas: Canvas, frame: SpectrumFrame, detail: Int) {
-        for (i in bands.indices) bands[i] = band(frame, i / 47f)
+        for (i in bands.indices) bands[i] = band(frame, i.toFloat() / bands.lastIndex)
         val cx = .5f * w
         val lake = .655f * h
         val guard = if (openStage) lake - .052f * h else lake
@@ -148,9 +170,10 @@ internal class SaberLightRenderer(bitmap: Bitmap?) : LandscapeSceneRenderer(bitm
     }
 
     private fun drawStreams(canvas: Canvas, guard: Float, detail: Int) {
-        val count = spectrumCount(detail, 48, 24, 12)
+        val count = spectrumCount(detail, bands.size, 24, 12)
         val group = bands.size / count
         val top = if (openStage) .6f * h else .55f * h
+        val cx = .5f * w
         for (i in 0 until count) {
             var e = 0f
             for (j in 0 until group) e = max(e, bands[i * group + j])
@@ -158,32 +181,70 @@ internal class SaberLightRenderer(bitmap: Bitmap?) : LandscapeSceneRenderer(bitm
             val f = (i / 2 + .5f) / (count / 2)
             val extent = w * direction * (if (openStage) .055f + .45f * f else .37f + .14f * f)
             val length = .15f + .63f * e + .12f * beat + .08f * sin(t * 1.7f + i)
-            stream.rewind()
-            stream.moveTo(.5f * w, guard)
-            for (j in 1..18) {
-                val p = j * length / 18f
-                stream.lineTo(.5f * w + extent * spread(p), guard - top * p)
-            }
-            if (detail > 0) {
-                line.strokeWidth = u * (6f + 11f * e)
-                line.color = withAlpha(amber, (9f + 24f * e).toInt())
-                canvas.drawPath(stream, line)
-            }
-            line.strokeWidth = u * (.65f + 1.7f * e)
-            line.color = withAlpha(if (i % 3 == 0) ivory else gold, (42f + 146f * e).toInt())
-            canvas.drawPath(stream, line)
-            val x = .5f * w + extent * spread(length)
+            val radius = u * if (detail > 0) 3f + 5.5f * e else .5f + 1.25f * e
+            val color = withAlpha(if (i % 3 == 0) ivory else gold, (42f + 146f * e).toInt())
+            addStream(cx, guard, top, extent, length, radius, color)
+            val x = cx + extent * spread(length)
             val y = guard - top * length
-            glow(canvas, x, y, 6f * u, (8f + 22f * e) * u, gold, .32f + e * .68f)
-            ink.color = ivory
-            canvas.drawCircle(x, y, u * (1f + 2f * e), ink)
+            val rx = 6f * u
+            val ry = (8f + 22f * e) * u
+            tips.add(x - rx, y - ry, x + rx, y - ry, x - rx, y + ry, x + rx, y + ry,
+                withAlpha(Color.WHITE, (82f + e * 173f).toInt()))
+            dots[i * 3] = x
+            dots[i * 3 + 1] = y
+            dots[i * 3 + 2] = u * (1f + 2f * e)
+        }
+        streams.draw(canvas, if (detail > 0) beam else fineBeam)
+        tips.draw(canvas, flare)
+        ink.color = ivory
+        for (i in 0 until count) {
+            canvas.drawCircle(dots[i * 3], dots[i * 3 + 1], dots[i * 3 + 2], ink)
+        }
+    }
+
+    // In solo the fan is straight after its first bend. In lyric mode the curve is
+    // nearly vertical past p=.6, so keep the first twelve bends fixed as the tip travels.
+    private fun addStream(cx: Float, guard: Float, top: Float, extent: Float, length: Float,
+                          radius: Float, color: Int) {
+        var x = cx
+        var y = guard
+        var dx = 0f
+        var dy = 0f
+        for (j in 1..MAX_SEGMENTS) {
+            val p = when {
+                openStage -> if (j == 1) length / 18f else length
+                j == MAX_SEGMENTS -> length
+                else -> minOf(length, j * .05f)
+            }
+            val nextX = cx + extent * spread(p)
+            val nextY = guard - top * p
+            val vx = nextX - x
+            val vy = nextY - y
+            // Share the normal at each bend. Keep a very short tip parallel to the
+            // previous edge so the two triangles cannot fold over as it grows.
+            val distanceSq = vx * vx + vy * vy
+            var nx = dx
+            var ny = dy
+            if (distanceSq > radius * radius || j == 1) {
+                val scale = radius / sqrt(distanceSq)
+                nx = -vy * scale
+                ny = vx * scale
+            }
+            if (j == 1) { dx = nx; dy = ny }
+            streams.add(x - dx, y - dy, x + dx, y + dy,
+                nextX - nx, nextY - ny, nextX + nx, nextY + ny, color)
+            x = nextX
+            y = nextY
+            dx = nx
+            dy = ny
+            if (p == length) break
         }
     }
 
     private fun drawMotes(canvas: Canvas, guard: Float, detail: Int) {
-        flecks.rewind()
+        val color = withAlpha(ivory, (175f + 80f * high).toInt())
         for (i in 0 until spectrumCount(detail, 160, 84, 38)) {
-            val e = bands[i % 48]
+            val e = bands[i % bands.size]
             val p = (seeds[i] + t * (.085f + .17f * seeds[i * 7 % 251])) % 1f
             val lateral = seeds[i * 19 % 253]
             val f = if (openStage) .035f + .44f * lateral else .35f + .15f * lateral
@@ -191,11 +252,45 @@ internal class SaberLightRenderer(bitmap: Bitmap?) : LandscapeSceneRenderer(bitm
             val y = guard - p * .57f * h
             val r = u * (.8f + 2.8f * e) * sin(p * 3.14159f)
             val length = r * (1.5f + 3f * high)
-            flecks.moveTo(x, y - length); flecks.lineTo(x + r, y)
-            flecks.lineTo(x, y + length); flecks.lineTo(x - r, y); flecks.close()
+            flecks.add(x, y - length, x + r, y, x - r, y, x, y + length, color)
         }
-        ink.color = withAlpha(ivory, (175f + 80f * high).toInt())
-        canvas.drawPath(flecks, ink)
+        ink.color = Color.WHITE
+        flecks.draw(canvas, ink)
+    }
+
+    // Four vertices per patch. The index and shader-coordinate patterns never change.
+    private class LightQuads(capacity: Int) {
+        private val xy = FloatArray(capacity * 8)
+        private val colors = IntArray(capacity * 4)
+        private val uv = FloatArray(xy.size)
+        private val indices = ShortArray(capacity * 6)
+        private var size = 0
+
+        init {
+            val corners = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+            val triangles = intArrayOf(0, 1, 2, 2, 1, 3)
+            for (i in 0 until capacity) {
+                corners.copyInto(uv, i * 8)
+                for (j in triangles.indices) indices[i * 6 + j] = (i * 4 + triangles[j]).toShort()
+            }
+        }
+
+        fun add(x0: Float, y0: Float, x1: Float, y1: Float,
+                x2: Float, y2: Float, x3: Float, y3: Float, color: Int) {
+            val k = size * 8
+            xy[k] = x0; xy[k + 1] = y0
+            xy[k + 2] = x1; xy[k + 3] = y1
+            xy[k + 4] = x2; xy[k + 5] = y2
+            xy[k + 6] = x3; xy[k + 7] = y3
+            colors.fill(color, size * 4, size * 4 + 4)
+            size++
+        }
+
+        fun draw(canvas: Canvas, paint: Paint) {
+            canvas.drawVertices(Canvas.VertexMode.TRIANGLES, size * 8, xy, 0,
+                uv, 0, colors, 0, indices, 0, size * 6, paint)
+            size = 0
+        }
     }
 
     private fun drawWater(canvas: Canvas, lake: Float, detail: Int) {
