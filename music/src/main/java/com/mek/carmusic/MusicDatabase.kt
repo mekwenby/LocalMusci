@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** File identities live independently from directory grants and user playlists. */
-class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 4) {
+class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 5) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE sources (
@@ -32,6 +32,7 @@ class MusicDatabase(context: Context, name: String = "music-library.db") : SQLit
             track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
             position INTEGER NOT NULL, PRIMARY KEY(playlist_id, track_id))""")
         db.execSQL("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        createTrackLyrics(db)
         db.execSQL("INSERT INTO playlists(name, favorite) VALUES('收藏', 1)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -49,5 +50,15 @@ class MusicDatabase(context: Context, name: String = "music-library.db") : SQLit
             db.execSQL("ALTER TABLE sources ADD COLUMN etag TEXT")
             db.execSQL("ALTER TABLE sources ADD COLUMN last_modified TEXT")
         }
+        if (oldVersion < 5) createTrackLyrics(db)
+    }
+
+    private fun createTrackLyrics(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS track_lyrics (
+            identity TEXT PRIMARY KEY, provider TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '',
+            duration INTEGER NOT NULL DEFAULT 0, lrc TEXT NOT NULL,
+            has_translation INTEGER NOT NULL DEFAULT 0, has_word_timing INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0, embedded_at INTEGER NOT NULL DEFAULT 0)""")
     }
 }

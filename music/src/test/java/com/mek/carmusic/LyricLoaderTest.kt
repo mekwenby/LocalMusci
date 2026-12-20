@@ -25,6 +25,7 @@ class LyricLoaderTest {
         assertNotEquals(song.lyricKey, song.copy(lyricsUri = null).lyricKey)
         assertNotEquals(song.lyricKey, song.copy(modifiedMs = 4).lyricKey)
         assertNotEquals(song.lyricKey, song.copy(available = false).lyricKey)
+        assertNotEquals(song.lyricKey, song.copy(matchedLyricsAt = 9L).lyricKey)
     }
 
     @Test fun cancelledQueuedSongsAreSkippedAndReturningToTheFirstSongHasItsOwnSubscription() {

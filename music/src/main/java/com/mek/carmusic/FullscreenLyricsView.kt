@@ -48,6 +48,9 @@ class FullscreenLyricsView @JvmOverloads constructor(
     /** Called with the new lyric index whenever playback moves to another line. */
     var onActiveLineChanged: ((Int) -> Unit)? = null
 
+    /** Shown as an explicit action in the empty/static lyric state when set. */
+    var onSearchLyrics: (() -> Unit)? = null
+
     private val resumeFollowing = Runnable {
         if (!touching && isAttachedToWindow) {
             followAfter = 0; pendingCenter = true; centerCurrent(true)
@@ -60,6 +63,22 @@ class FullscreenLyricsView @JvmOverloads constructor(
         typeface = appearance.face
         setLineSpacing(dp(7).toFloat(), 1f)
         setShadowLayer(dp(5).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+    }
+
+    private fun searchLyricsButton() = TextView(context).apply {
+        text = "搜索歌词"
+        textSize = 16f * scale
+        setTextColor(theme.accent)
+        includeFontPadding = false
+        gravity = Gravity.CENTER
+        minimumHeight = dp(46)
+        setPadding(dp(22), dp(10), dp(22), dp(10))
+        background = theme.control(dp(14).toFloat())
+        isClickable = true
+        isFocusable = true
+        tag = "search_lyrics"
+        contentDescription = "搜索歌词"
+        setOnClickListener { onSearchLyrics?.invoke() }
     }
 
     fun setAppearance(value: LyricAppearance) {
@@ -134,13 +153,24 @@ class FullscreenLyricsView @JvmOverloads constructor(
                 setBackgroundColor(Color.TRANSPARENT)
             }
             val available = value.plainText.isNotBlank()
-            scroll.addView(label(if (available) value.plainText else if (isLoading) "正在读取歌词…" else "暂无歌词\n\n可使用 MP3 内嵌歌词\n或在歌曲旁放置同名 .lrc 文件", if (available) lyricTextSize(25f) else 21f,
+            val message = label(if (available) value.plainText else if (isLoading) "正在读取歌词…" else "暂无歌词\n\n可使用 MP3 内嵌歌词、同目录同名 .lrc 文件\n或联网搜索匹配歌词", if (available) lyricTextSize(25f) else 21f,
                 if (available) appearance.activeColor else appearance.mutedColor).apply {
                 tag = if (available) "static_lyrics" else "empty_lyrics"
                 if (available) staticLyrics = this
-                setPadding(dp(20), dp(32), dp(20), dp(32))
+                setPadding(dp(20), dp(32), dp(20), if (available || isLoading || onSearchLyrics == null) dp(32) else dp(14))
                 gravity = if (!available) Gravity.CENTER else Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            }, FrameLayout.LayoutParams(-1, -2))
+            }
+            if (!available && !isLoading && onSearchLyrics != null) {
+                val column = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    addView(message, LayoutParams(-1, -2))
+                    addView(searchLyricsButton(), LayoutParams(-2, -2))
+                }
+                scroll.addView(column, FrameLayout.LayoutParams(-1, -2))
+            } else {
+                scroll.addView(message, FrameLayout.LayoutParams(-1, -2))
+            }
             addView(scroll, LayoutParams(-1, 0, 1f))
         }
     }

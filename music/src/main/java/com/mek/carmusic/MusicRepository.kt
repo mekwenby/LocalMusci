@@ -22,14 +22,17 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.ArrayDeque
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Owns only the index and private artwork cache; never modifies files in a source. */
+/** Owns the index and private caches; only an explicit user-confirmed lyric embed rewrites MP3 lyric frames. */
 class MusicRepository(context: Context) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
@@ -45,6 +48,13 @@ class MusicRepository(context: Context) {
     private val remotePrefs = app.getSharedPreferences(RemoteLibrary.TOKEN_PREFS, Context.MODE_PRIVATE)
     private val remoteClient = RemoteIndexClient()
     private val lyricLoader = LyricLoader(Executors.newFixedThreadPool(2) { Thread(it, "localmusic-lyrics") }, ::readLyrics)
+    private val lyricProviders = LyricProviderRegistry()
+    private val lyricExecutor = Executors.newFixedThreadPool(5) { runnable ->
+        Thread(runnable, "localmusic-lyric-net").apply { isDaemon = true }
+    }
+    private val lyricTimeout = ScheduledThreadPoolExecutor(1) { runnable ->
+        Thread(runnable, "localmusic-lyric-timeout").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
     private val metaCleanupPending = AtomicBoolean()
     private data class RemoteAuthEntry(val indexUrl: String, val token: String)
     @Volatile private var remoteAuthEntries: List<RemoteAuthEntry> = emptyList()
@@ -418,6 +428,10 @@ class MusicRepository(context: Context) {
     private fun readLyrics(track: Track): Lyrics {
         if (!track.available) return Lyrics()
         if (RemoteLibrary.isRemoteTrack(track)) return loadRemoteLyrics(track)
+        if (track.matchedLyricsAt > 0L) matchedLyrics(track.identity)?.let { record ->
+            val parsed = runCatching { LyricsReader.parse(record.lrc) }.getOrNull()
+            if (parsed != null && (parsed.synced || parsed.plainText.isNotBlank())) return parsed
+        }
         if (track.lyricsUri != null) try {
             resolver.openInputStream(Uri.parse(track.lyricsUri))?.use { stream ->
                 val output = ByteArrayOutputStream()
@@ -455,6 +469,239 @@ class MusicRepository(context: Context) {
                 }
             } ?: Lyrics()
         } catch (_: Exception) { Lyrics() }
+    }
+
+    internal fun canEmbedMp3(track: Track): Boolean {
+        if (!track.available) return false
+        if (!track.fileName.endsWith(".mp3", ignoreCase = true)) return false
+        val uri = runCatching { Uri.parse(track.contentUri) }.getOrNull() ?: return false
+        if (uri.scheme != "file") return false
+        val path = uri.path ?: return false
+        return try {
+            val file = File(path)
+            file.isFile && file.canWrite()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun matchedLyrics(identity: String): MatchedLyrics? {
+        if (identity.isBlank()) return null
+        return database.readableDatabase.rawQuery(
+            """SELECT provider, remote_id, title, artist, album, duration, lrc,
+                has_translation, has_word_timing, updated_at, embedded_at
+                FROM track_lyrics WHERE identity = ?""",
+            arrayOf(identity),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            MatchedLyrics(
+                identity = identity,
+                provider = cursor.getString(0),
+                remoteId = cursor.getString(1),
+                title = cursor.getString(2),
+                artist = cursor.getString(3),
+                album = cursor.getString(4),
+                durationMs = cursor.getLong(5),
+                lrc = cursor.getString(6),
+                hasTranslation = cursor.getInt(7) == 1,
+                hasWordTiming = cursor.getInt(8) == 1,
+                updatedAt = cursor.getLong(9),
+                embeddedAt = cursor.getLong(10),
+            )
+        }
+    }
+
+    internal fun searchLyrics(
+        query: LyricSearchQuery,
+        enabled: Set<LyricProviderId>,
+        limit: Int = 10,
+    ): CompletableFuture<LyricSearchOutcome> {
+        val requested = LyricProviderId.entries.filter { it in enabled }
+        if (requested.isEmpty()) return CompletableFuture.completedFuture(LyricSearchOutcome())
+        val boundedLimit = limit.coerceIn(1, 30)
+        val result = CompletableFuture<LyricSearchOutcome>()
+        val lock = Any()
+        val candidates = ArrayList<LyricCandidate>()
+        val failures = LinkedHashMap<LyricProviderId, String>()
+        val pending = requested.toMutableSet()
+        fun finishIfDone() {
+            if (pending.isEmpty() && !result.isDone) {
+                result.complete(LyricSearchOutcome(LyricMatchLogic.rank(query, candidates), LinkedHashMap(failures)))
+            }
+        }
+        for (id in requested) {
+            CompletableFuture.supplyAsync({
+                runCatching { lyricProviders.provider(id).search(query, boundedLimit) }
+            }, lyricExecutor).whenComplete { outcome, error ->
+                synchronized(lock) {
+                    if (result.isDone) return@synchronized
+                    if (outcome != null) {
+                        outcome.onSuccess { candidates.addAll(it) }
+                        outcome.onFailure { failure ->
+                            failures[id] = failure.message?.takeIf { it.isNotBlank() } ?: "请求歌词源失败"
+                        }
+                    } else {
+                        failures[id] = error?.message?.takeIf { it.isNotBlank() } ?: "请求歌词源失败"
+                    }
+                    pending.remove(id)
+                    finishIfDone()
+                }
+            }
+        }
+        val timeout = lyricTimeout.schedule({
+            synchronized(lock) {
+                if (result.isDone) return@synchronized
+                for (id in pending) failures[id] = "请求超时"
+                pending.clear()
+                result.complete(LyricSearchOutcome(LyricMatchLogic.rank(query, candidates), LinkedHashMap(failures)))
+            }
+        }, SEARCH_DEADLINE_MS, TimeUnit.MILLISECONDS)
+        result.whenComplete { _, _ -> timeout.cancel(false) }
+        return result
+    }
+
+    internal fun previewLyrics(candidate: LyricCandidate, includeTranslation: Boolean): CompletableFuture<LyricFetchResult> =
+        CompletableFuture.supplyAsync({
+            validateFetchedLyrics(lyricProviders.fetch(candidate, includeTranslation))
+        }, lyricExecutor)
+
+    internal fun applyMatchedLyrics(
+        track: Track,
+        candidate: LyricCandidate,
+        embedToMp3: Boolean,
+        includeTranslation: Boolean = true,
+        prefetched: LyricFetchResult? = null,
+    ): CompletableFuture<LyricApplyResult> = CompletableFuture.supplyAsync({
+        val fetched = validateFetchedLyrics(prefetched ?: lyricProviders.fetch(candidate, includeTranslation))
+        val previous = matchedLyrics(track.identity)
+        val now = maxOf(System.currentTimeMillis(), (previous?.updatedAt ?: 0L) + 1L)
+        val record = MatchedLyrics(
+            identity = track.identity,
+            provider = candidate.provider.name,
+            remoteId = candidate.remoteId,
+            title = candidate.title,
+            artist = candidate.artist,
+            album = candidate.album,
+            durationMs = candidate.durationMs,
+            lrc = fetched.lrc,
+            hasTranslation = fetched.hasTranslation,
+            hasWordTiming = fetched.hasWordTiming,
+            updatedAt = now,
+        )
+        saveMatchedLyrics(record)
+        var finalRecord = record
+        var embedded = false
+        var embedMessage: String? = null
+        if (embedToMp3) {
+            when (val outcome = embedLyrics(track, record.lrc)) {
+                is EmbedOutcome.Success -> {
+                    finalRecord = record.copy(embeddedAt = outcome.embeddedAt)
+                    markEmbedded(track, record.identity, outcome)
+                    embedded = true
+                }
+                is EmbedOutcome.Failure -> embedMessage = outcome.message
+            }
+        }
+        publish()
+        LyricApplyResult(finalRecord, embedded, embedMessage)
+    }, lyricExecutor)
+
+    internal fun embedMatchedLyricsToMp3(track: Track): LyricApplyResult {
+        val record = matchedLyrics(track.identity) ?: throw IllegalArgumentException("当前歌曲还没有匹配歌词")
+        return when (val outcome = embedLyrics(track, record.lrc)) {
+            is EmbedOutcome.Success -> {
+                markEmbedded(track, record.identity, outcome)
+                publish()
+                LyricApplyResult(record.copy(embeddedAt = outcome.embeddedAt), embedded = true)
+            }
+            is EmbedOutcome.Failure -> LyricApplyResult(record, embedded = false, embedMessage = outcome.message)
+        }
+    }
+
+    internal fun removeMatchedLyrics(track: Track) {
+        synchronized(lock) {
+            database.writableDatabase.delete("track_lyrics", "identity = ?", arrayOf(track.identity))
+        }
+        publish()
+    }
+
+    private sealed class EmbedOutcome {
+        data class Success(val embeddedAt: Long, val size: Long, val modifiedMs: Long) : EmbedOutcome()
+        data class Failure(val message: String) : EmbedOutcome()
+    }
+
+    private fun validateFetchedLyrics(result: LyricFetchResult): LyricFetchResult {
+        val lrc = result.lrc.trim()
+        if (lrc.isEmpty()) throw LyricSourceException("歌词源未返回可用歌词")
+        if (lrc.toByteArray(Charsets.UTF_8).size > LyricsReader.MAX_BYTES) throw LyricSourceException("歌词文件过大")
+        val parsed = runCatching { LyricsReader.parse(lrc) }.getOrNull()
+        if (parsed == null || (!parsed.synced && parsed.plainText.isBlank())) {
+            throw LyricSourceException("未解析到有效歌词")
+        }
+        return result.copy(
+            lrc = lrc,
+            hasWordTiming = result.hasWordTiming || parsed.lines.any { it.words.isNotEmpty() },
+        )
+    }
+
+    private fun saveMatchedLyrics(record: MatchedLyrics) {
+        synchronized(lock) {
+            database.writableDatabase.insertWithOnConflict(
+                "track_lyrics",
+                null,
+                ContentValues().apply {
+                    put("identity", record.identity)
+                    put("provider", record.provider)
+                    put("remote_id", record.remoteId)
+                    put("title", record.title)
+                    put("artist", record.artist)
+                    put("album", record.album)
+                    put("duration", record.durationMs)
+                    put("lrc", record.lrc)
+                    put("has_translation", if (record.hasTranslation) 1 else 0)
+                    put("has_word_timing", if (record.hasWordTiming) 1 else 0)
+                    put("updated_at", record.updatedAt)
+                    put("embedded_at", record.embeddedAt)
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        }
+    }
+
+    private fun markEmbedded(track: Track, identity: String, outcome: EmbedOutcome.Success) {
+        synchronized(lock) {
+            val db = database.writableDatabase
+            db.update(
+                "track_lyrics",
+                ContentValues().apply { put("embedded_at", outcome.embeddedAt) },
+                "identity = ?",
+                arrayOf(identity),
+            )
+            db.update(
+                "tracks",
+                ContentValues().apply {
+                    put("size", outcome.size)
+                    put("modified", outcome.modifiedMs)
+                },
+                "id = ? AND identity = ?",
+                arrayOf(track.id.toString(), identity),
+            )
+        }
+    }
+
+    private fun embedLyrics(track: Track, lrc: String): EmbedOutcome {
+        if (!canEmbedMp3(track)) {
+            return EmbedOutcome.Failure("当前歌曲不是内置文件夹中的 MP3，或来源只读，歌词仅保存在应用内")
+        }
+        val path = runCatching { Uri.parse(track.contentUri).path }.getOrNull()
+        val file = path?.let(::File)
+        if (file == null) return EmbedOutcome.Failure("无法定位 MP3 文件，歌词仅保存在应用内")
+        return try {
+            val result = Mp3LyricsEmbedder.embed(file, lrc)
+            EmbedOutcome.Success(System.currentTimeMillis(), result.size, result.modifiedMs)
+        } catch (e: Exception) {
+            EmbedOutcome.Failure(e.message?.takeIf { it.isNotBlank() } ?: "写入 MP3 标签失败，歌词已保存在应用内")
+        }
     }
 
     private fun loadRemoteLyrics(track: Track): Lyrics {
@@ -1123,7 +1370,8 @@ class MusicRepository(context: Context) {
         library = LibrarySnapshot(sources, tracks, playlists)
     }
     private fun queryTracksLocked(where: String, args: Array<String>): List<Track> {
-        val sql = """SELECT t.*, st.uri, st.lyrics_uri, st.active, s.name AS source_name, s.path AS source_path, s.removable AS source_removable, s.available AS source_available, s.kind AS source_kind
+        val sql = """SELECT t.*, st.uri, st.lyrics_uri, st.active, s.name AS source_name, s.path AS source_path, s.removable AS source_removable, s.available AS source_available, s.kind AS source_kind,
+            (SELECT tl.updated_at FROM track_lyrics tl WHERE tl.identity = t.identity) AS matched_lyrics_at
             FROM tracks t LEFT JOIN source_tracks st ON st.track_id = t.id LEFT JOIN sources s ON s.id = st.source_id
             WHERE $where ORDER BY t.title COLLATE NOCASE, t.id,
             CASE WHEN st.active = 1 AND s.available = 1 THEN 0 ELSE 1 END, s.id"""
@@ -1147,9 +1395,14 @@ class MusicRepository(context: Context) {
                     sourceLabel, c.getInt(c.getColumnIndexOrThrow("active")) == 1 && c.getInt(c.getColumnIndexOrThrow("source_available")) == 1,
                     string("cover_path"), string("lyrics_uri"), string("mime") ?: "",
                     c.getLong(c.getColumnIndexOrThrow("added_at")), c.getLong(c.getColumnIndexOrThrow("play_count")),
-                    c.getLong(c.getColumnIndexOrThrow("modified")))
+                    c.getLong(c.getColumnIndexOrThrow("modified")),
+                    if (c.isNull(c.getColumnIndexOrThrow("matched_lyrics_at"))) 0L else c.getLong(c.getColumnIndexOrThrow("matched_lyrics_at")))
             }
         }
         return unique.values.toList()
+    }
+
+    private companion object {
+        const val SEARCH_DEADLINE_MS = 8_000L
     }
 }

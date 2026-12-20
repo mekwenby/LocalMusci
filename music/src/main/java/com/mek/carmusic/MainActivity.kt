@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private var replacementSource: Long? = null
     private var localReplacementSource: Long? = null
     private var localPicker: LocalDirectoryPicker? = null
+    private var lyricMatchDialog: LyricMatchDialog? = null
     private var scale = 1f
     private var buttonStyle = "AUTO"
     private var hideControlsMs = 0L
@@ -244,7 +245,8 @@ class MainActivity : Activity() {
         updates.close()
         lyricsRequest?.cancel(false)
         lyricsRequest = null
-        lyricsDialog?.dismiss(); localPicker?.dismiss(); work.shutdown(); super.onDestroy()
+        lyricsDialog?.dismiss(); localPicker?.dismiss(); lyricMatchDialog?.dismiss(); lyricMatchDialog = null
+        work.shutdown(); super.onDestroy()
     }
 
     // Aggregate counters for local Android diagnostics. No sampler, log, or playback metadata.
@@ -551,7 +553,7 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 query = s?.toString().orEmpty(); groupKey = null; updateLibrary()
                 clearSearch.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
-                list.setSelection(0)
+                if ((libraryAdapter?.count ?: 0) > 0) list.setSelection(0)
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -566,7 +568,7 @@ class MainActivity : Activity() {
         var displayedTracks = emptyList<Track>()
         override fun getCount() = entries.size
         override fun getItem(position: Int) = entries[position]
-        override fun getItemId(position: Int) = entries[position].track?.id ?: position.toLong()
+        override fun getItemId(position: Int) = entries.getOrNull(position)?.track?.id ?: position.toLong()
         override fun getViewTypeCount() = 2
         override fun getItemViewType(position: Int) = if (entries[position].track != null) 0 else 1
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
@@ -1332,6 +1334,7 @@ class MainActivity : Activity() {
             artistView = text("", 13f, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(8), 0, 0) }
             words.addView(titleView); words.addView(artistView)
             header.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+            header.addView(iconButton("search", "搜索歌词", 50, ink) { state.track?.let(::showLyricMatchDialog) })
             header.addView(iconButton("queue", "播放队列", 50, ink) { queueDialog() })
             val spectrumButton = iconButton("spectrum", "全屏频谱样式", 50, ink) { spectrumStyleDialog() }
             header.addView(spectrumButton)
@@ -1349,6 +1352,7 @@ class MainActivity : Activity() {
             fullscreenLyricsView = FullscreenLyricsView(this, theme, scale, lyricMode) {
                 playback.seekTo(lyricsSettings.playbackPosition(it))
             }.apply {
+                onSearchLyrics = { state.track?.let(::showLyricMatchDialog) }
                 setFontSizePercent(lyricsSettings.fontSizePercent)
                 setAppearance(selectedLyricAppearance)
                 setTrackDuration(state.durationMs)
@@ -1851,7 +1855,11 @@ class MainActivity : Activity() {
     private fun formatTime(ms: Long): String { val seconds = ms.coerceAtLeast(0) / 1000; return "%02d:%02d".format(Locale.ROOT, seconds / 60, seconds % 60) }
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     private fun restoreScroll(list: ListView, pageIndex: Int) {
-        list.post { if (!isDestroyed && page == pageIndex) list.setSelectionFromTop(scrollPositions[pageIndex], scrollOffsets[pageIndex]) }
+        list.post {
+            if (!isDestroyed && page == pageIndex && (list.adapter?.count ?: 0) > 0) {
+                list.setSelectionFromTop(scrollPositions[pageIndex], scrollOffsets[pageIndex])
+            }
+        }
     }
     private fun runOperation(block: () -> Unit) {
         work.execute { runCatching(block).onFailure { error -> main.post { if (!isDestroyed) toast(error.message ?: "操作失败，请重试") } } }
@@ -1908,16 +1916,124 @@ class MainActivity : Activity() {
 
     private fun trackMenu(track: Track, playlistId: Long?) {
         val favorite = repository.isFavorite(track.id)
-        val options = mutableListOf("立即播放", "加入歌单", if (favorite) "取消收藏" else "收藏歌曲")
-        if (playlistId != null) options.add(if (playlistId == -1L) "移出收藏" else "移出歌单")
-        showDialog(dialogBuilder(track.title).setItems(options.toTypedArray()) { _, which ->
-            when (which) {
-                0 -> play(listOf(track), track.id)
-                1 -> addToPlaylistDialog(listOf(track.id))
-                2 -> runOperation { repository.toggleFavorite(track.id) }
-                3 -> runOperation { if (playlistId == -1L) { if (repository.isFavorite(track.id)) repository.toggleFavorite(track.id) } else if (playlistId != null) repository.removeFromPlaylist(playlistId, track.id) }
+        val remote = RemoteLibrary.isRemoteTrack(track)
+        val matched = if (remote) null else repository.matchedLyrics(track.identity)
+        val canEmbed = !remote && repository.canEmbedMp3(track)
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions.add("立即播放" to { play(listOf(track), track.id) })
+        actions.add("加入歌单" to { addToPlaylistDialog(listOf(track.id)) })
+        actions.add((if (favorite) "取消收藏" else "收藏歌曲") to { runOperation { repository.toggleFavorite(track.id) } })
+        if (playlistId != null) {
+            actions.add((if (playlistId == -1L) "移出收藏" else "移出歌单") to {
+                runOperation {
+                    if (playlistId == -1L) {
+                        if (repository.isFavorite(track.id)) repository.toggleFavorite(track.id)
+                    } else repository.removeFromPlaylist(playlistId, track.id)
+                }
+            })
+        }
+        if (!remote) {
+            actions.add((if (matched == null) "搜索歌词" else "更换歌词") to { showLyricMatchDialog(track) })
+            if (matched != null && canEmbed) {
+                actions.add((if (matched.embeddedAt > 0L) "重新嵌入到 MP3" else "嵌入歌词到 MP3") to { embedMatchedLyrics(track) })
             }
+            if (matched != null) {
+                actions.add("移除匹配歌词" to {
+                    confirm("移除匹配歌词？", "仅移除应用内为这首歌保存的匹配歌词；已写入 MP3 的歌词不会删除。") {
+                        runOperation { repository.removeMatchedLyrics(track) }
+                    }
+                })
+            }
+        }
+        showDialog(dialogBuilder(track.title).setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+            actions.getOrNull(which)?.second?.invoke()
         }.setNegativeButton("关闭", null))
+    }
+
+    private fun showLyricMatchDialog(track: Track) {
+        if (RemoteLibrary.isRemoteTrack(track)) {
+            toast("在线音乐库曲目请使用来源提供的歌词")
+            return
+        }
+        val prefs = getSharedPreferences("music_ui", MODE_PRIVATE)
+        val settings = LyricMatchSettingsStore.read(prefs)
+        if (settings.enabledProviders.isEmpty()) {
+            toast("请先在 设置与主题 → 歌词源与匹配 中启用至少一个歌词源")
+            return
+        }
+        lyricMatchDialog?.dismiss()
+        lyricMatchDialog = LyricMatchDialog(
+            activity = this,
+            theme = theme,
+            scale = scale,
+            track = track,
+            repository = repository,
+            matched = repository.matchedLyrics(track.identity),
+            canEmbedMp3 = repository.canEmbedMp3(track),
+            settings = settings,
+        ).also { it.show() }
+    }
+
+    private fun embedMatchedLyrics(track: Track) {
+        work.execute {
+            val result = runCatching { repository.embedMatchedLyricsToMp3(track) }
+            main.post {
+                if (isDestroyed) return@post
+                result.onSuccess { outcome ->
+                    toast(if (outcome.embedded) "歌词已写入 MP3 标签" else outcome.embedMessage ?: "写入 MP3 标签失败")
+                }.onFailure { error -> toast(error.message ?: "写入 MP3 标签失败") }
+            }
+        }
+    }
+
+    private fun lyricSourceSettingsDialog() {
+        val prefs = getSharedPreferences("music_ui", MODE_PRIVATE)
+        var settings = LyricMatchSettingsStore.read(prefs)
+        fun save(next: LyricMatchSettings) {
+            settings = next
+            LyricMatchSettingsStore.write(prefs, next)
+        }
+        val holder = vertical().apply { setPadding(dp(22), 0, dp(22), dp(12)) }
+        LyricProviderId.entries.forEach { provider ->
+            val box = CheckBox(this).apply {
+                text = provider.label + if (provider.experimental) "（实验性）" else ""
+                textSize = 16f * scale
+                setTextColor(theme.text)
+                buttonTintList = ColorStateList.valueOf(theme.accent)
+                isChecked = provider in settings.enabledProviders
+                tag = "lyric_source_${provider.name}"
+                setOnCheckedChangeListener { _, checked ->
+                    val next = if (checked) settings.enabledProviders + provider else settings.enabledProviders - provider
+                    save(settings.copy(enabledProviders = next))
+                }
+            }
+            holder.addView(box)
+            val note = when (provider) {
+                LyricProviderId.NETEASE -> "music.163.com；支持逐字与翻译歌词。"
+                LyricProviderId.KUGOU -> "kugou.com；提供同步 LRC 歌词。"
+                LyricProviderId.LRCLIB -> "开放的 lrclib.net；请求会发送歌名与歌手。"
+                LyricProviderId.QQ, LyricProviderId.KUWO -> "实验性来源，当前可能无结果或请求失败。"
+            }
+            holder.addView(text(note, 12f, theme.muted).apply {
+                setPadding(dp(34), 0, 0, dp(10))
+                setLineSpacing(dp(3).toFloat(), 1f)
+            })
+        }
+        holder.addView(CheckBox(this).apply {
+            text = "同时下载翻译歌词（如有）"
+            textSize = 16f * scale
+            setTextColor(theme.text)
+            buttonTintList = ColorStateList.valueOf(theme.accent)
+            isChecked = settings.includeTranslation
+            tag = "lyric_include_translation"
+            setOnCheckedChangeListener { _, checked -> save(settings.copy(includeTranslation = checked)) }
+        })
+        holder.addView(text("仅在手动搜索或应用歌词时联网，不发送曲库信息，不含遥测。关闭所有来源后无法搜索歌词。", 12f, theme.muted).apply {
+            setPadding(0, dp(10), 0, dp(4))
+            setLineSpacing(dp(4).toFloat(), 1f)
+        })
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(holder) }
+        showDialog(dialogBuilder("歌词源与匹配").setView(scroll).setNegativeButton("完成", null))
     }
     private fun editPlaylistName(playlist: UserPlaylist? = null, afterCreate: ((Long) -> Unit)? = null) {
         val input = EditText(this).apply { setText(playlist?.name.orEmpty()); hint = "例如：夜间驾驶"; textSize = 19f * scale; setTextColor(theme.text); setHintTextColor(theme.muted); setSingleLine(true); selectAll(); setPadding(dp(15), dp(12), dp(15), dp(12)); backgroundTintList = ColorStateList.valueOf(theme.accent) }
@@ -2395,6 +2511,11 @@ class MainActivity : Activity() {
         center.entry("settings", "歌词设置", "字号 ${lyricsSettings.fontSizePercent}% · 歌词时间 ${lyricsSettings.offsetLabel}") {
             dialog.dismiss()
             lyricsSettingsDialog()
+        }
+        val matchSettings = LyricMatchSettingsStore.read(prefs)
+        center.entry("search", "歌词源与匹配", "${matchSettings.summary} · 翻译${if (matchSettings.includeTranslation) "开" else "关"}") {
+            dialog.dismiss()
+            lyricSourceSettingsDialog()
         }
 
         center.section("来源", "音乐库与扫描")

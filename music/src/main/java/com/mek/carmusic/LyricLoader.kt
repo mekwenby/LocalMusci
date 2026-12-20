@@ -10,9 +10,10 @@ internal data class LyricKey(
     val lyricsUri: String?,
     val modifiedMs: Long,
     val available: Boolean,
+    val matchedLyricsAt: Long = 0,
 )
 
-internal val Track.lyricKey get() = LyricKey(id, identity, lyricsUri, modifiedMs, available)
+internal val Track.lyricKey get() = LyricKey(id, identity, lyricsUri, modifiedMs, available, matchedLyricsAt)
 
 /** Foreground and preload callers share one read. Each screen can cancel just its own subscription. */
 internal class LyricLoader(
