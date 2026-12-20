@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -25,14 +24,13 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
- * Checks GitHub Releases for a newer signed APK, downloads and verifies it, then hands it to
- * PackageInstaller with the user confirmation step. Only GitHub hosts are contacted.
+ * Reads the OSS hot-update manifest (version/url/md5/releaseNotes/forceUpdate), downloads a newer
+ * signed APK, verifies MD5/package/versionCode and hands it to PackageInstaller for confirmation.
  */
 internal class UpdateManager(
     context: Context,
-    private val repo: String = BuildConfig.UPDATE_REPO,
-    private val apiBaseUrl: String = "https://api.github.com",
-    private val allowNonGitHubHosts: Boolean = false,
+    private val manifestUrl: String = BuildConfig.UPDATE_MANIFEST_URL,
+    private val allowLocalHttp: Boolean = BuildConfig.DEBUG,
 ) {
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -62,12 +60,10 @@ internal class UpdateManager(
     private class UpdateException(message: String) : Exception(message)
 
     private val updateDir: File get() = File(appContext.cacheDir, "updates")
-    private val normalizedApiBase = apiBaseUrl.trimEnd('/')
-    private val repoPattern = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
     fun checkForUpdate(callback: (CheckResult) -> Unit) {
-        if (!repoConfigured()) {
-            post { callback(CheckResult.Failure("未配置更新仓库，请在构建时设置 UPDATE_REPO")) }
+        if (!manifestConfigured()) {
+            post { callback(CheckResult.Failure("更新清单地址无效，请检查构建配置")) }
             return
         }
         execute {
@@ -85,8 +81,8 @@ internal class UpdateManager(
         onProgress: (Int) -> Unit,
         callback: (DownloadResult) -> Unit,
     ) {
-        if (!repoConfigured()) {
-            post { callback(DownloadResult.Failure("未配置更新仓库，请在构建时设置 UPDATE_REPO")) }
+        if (!manifestConfigured()) {
+            post { callback(DownloadResult.Failure("更新清单地址无效，请检查构建配置")) }
             return
         }
         execute {
@@ -96,13 +92,13 @@ internal class UpdateManager(
             val result = try {
                 if (!directory.exists() && !directory.mkdirs()) throw UpdateException("无法创建更新缓存目录")
                 part.delete()
-                val expected = resolveChecksum(release)
+                val expected = release.md5Digest
                 val connection = getFollowing(release.apkUrl, "application/octet-stream")
                 try {
                     val code = connection.responseCode
                     if (code != HttpURLConnection.HTTP_OK) throw UpdateException(httpErrorMessage(code))
                     val total = if (release.apkSize > 0) release.apkSize else connection.contentLengthLong
-                    val digest = MessageDigest.getInstance("SHA-256")
+                    val digest = MessageDigest.getInstance("MD5")
                     var lastPercent = -1
                     connection.inputStream.use { input ->
                         part.outputStream().use { output ->
@@ -128,7 +124,7 @@ internal class UpdateManager(
                     }
                     val actual = hex(digest.digest())
                     if (!actual.equals(expected, ignoreCase = true)) {
-                        throw UpdateException("更新包校验失败，请重试")
+                        throw UpdateException("更新包 MD5 校验失败，请重试")
                     }
                     val archive = archiveInfo(part) ?: throw UpdateException("更新包无法解析，已取消下载")
                     UpdateLogic.validateInstalledApk(
@@ -205,43 +201,19 @@ internal class UpdateManager(
         main.removeCallbacksAndMessages(null)
     }
 
-    private fun repoConfigured(): Boolean =
-        repoPattern.matches(repo) && !repo.startsWith("OWNER/", ignoreCase = true)
+    private fun manifestConfigured(): Boolean = UpdateLogic.isAllowedUpdateUrl(manifestUrl, allowLocalHttp)
 
     private fun fetchLatest(): CheckResult {
-        val url = "$normalizedApiBase/repos/$repo/releases/latest"
-        val connection = getFollowing(url, "application/vnd.github+json")
+        val connection = getFollowing(manifestUrl, "application/json")
         try {
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) throw UpdateException(httpErrorMessage(code))
-            val body = readText(connection.inputStream, 1024 * 1024L)
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name")
-            val draft = json.optBoolean("draft", false)
-            val prerelease = json.optBoolean("prerelease", false)
-            val notes = json.optString("body")
-            if (draft || prerelease) throw UpdateException("最新版本为预发布版本，暂不提供更新")
-            val assetsJson = json.optJSONArray("assets") ?: JSONArray()
-            val assets = ArrayList<ReleaseAsset>()
-            for (index in 0 until assetsJson.length()) {
-                val asset = assetsJson.optJSONObject(index) ?: continue
-                val digest = if (asset.isNull("digest")) null else asset.optString("digest")
-                assets += ReleaseAsset(
-                    name = asset.optString("name"),
-                    url = asset.optString("browser_download_url"),
-                    size = asset.optLong("size", -1L),
-                    digest = digest,
-                )
+            val body = readText(connection.inputStream, MAX_MANIFEST_BYTES)
+            val release = try {
+                UpdateLogic.parseManifest(body, allowLocalHttp)
+            } catch (e: IllegalArgumentException) {
+                throw UpdateException(e.message ?: "更新清单格式异常，请稍后重试")
             }
-            val release = UpdateLogic.selectRelease(
-                tag = tag,
-                draft = false,
-                prerelease = false,
-                notes = notes,
-                assets = assets,
-                repo = repo,
-                allowNonGitHubHosts = allowNonGitHubHosts,
-            ) ?: throw UpdateException("发布中缺少可用的更新包")
             val current = BuildConfig.VERSION_NAME
             if (!UpdateLogic.isNewer(release.versionName, current)) return CheckResult.UpToDate(current)
             return CheckResult.Available(release)
@@ -251,32 +223,18 @@ internal class UpdateManager(
         }
     }
 
-    private fun resolveChecksum(release: UpdateRelease): String {
-        val remote = release.sha256Url?.let { url ->
-            val connection = getFollowing(url, "application/octet-stream")
-            try {
-                val code = connection.responseCode
-                if (code != HttpURLConnection.HTTP_OK) throw UpdateException(httpErrorMessage(code))
-                UpdateLogic.parseChecksum(readText(connection.inputStream, 4096L))
-            } finally {
-                connection.disconnect()
-                if (activeConnection === connection) activeConnection = null
-            }
-        }
-        return remote ?: release.sha256Digest ?: throw UpdateException("更新包缺少校验信息，已取消下载")
-    }
-
     private fun getFollowing(url: String, accept: String): HttpURLConnection {
         var current = url
         repeat(MAX_REDIRECTS) {
-            if (!isAllowedUrl(current)) throw UpdateException("更新资源地址不安全，已取消")
+            if (!UpdateLogic.isAllowedUpdateUrl(current, allowLocalHttp)) {
+                throw UpdateException("更新资源地址不安全，已取消")
+            }
             val connection = (URL(current).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "LocalMusic/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", accept)
-                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             }
             activeConnection = connection
             val code = connection.responseCode
@@ -291,11 +249,6 @@ internal class UpdateManager(
             return connection
         }
         throw UpdateException("更新服务器重定向次数过多")
-    }
-
-    private fun isAllowedUrl(url: String): Boolean {
-        if (url.startsWith("$normalizedApiBase/")) return true
-        return UpdateLogic.isAllowedAssetUrl(url, repo, allowNonGitHubHosts)
     }
 
     private fun readText(input: InputStream, limit: Long): String {
@@ -364,6 +317,7 @@ internal class UpdateManager(
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 20_000
         private const val MAX_REDIRECTS = 5
+        private const val MAX_MANIFEST_BYTES = 256L * 1024
         private const val MAX_APK_BYTES = 200L * 1024 * 1024
     }
 }

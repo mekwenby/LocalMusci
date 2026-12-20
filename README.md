@@ -1,6 +1,8 @@
 # 本地音乐（LocalMusic）
 
-适用于银河 L6 1440×1920 竖屏车机的本地音乐播放器，支持本地／U盘音乐、十二套主题、歌词与自建歌单。独立包名 `com.mek.carmusic`，最低 Android 11（API 30），compile/targetSdk 35。当前版本 2.6.2，源码以 Apache-2.0 许可证开源。
+适用于银河 L6 1440×1920 竖屏车机的本地音乐播放器，支持本地／U盘音乐、十二套主题、歌词与自建歌单。独立包名 `com.mek.carmusic`，最低 Android 11（API 30），compile/targetSdk 35。当前版本 2.6.3，源码以 Apache-2.0 许可证开源。
+
+2.6.3 应用内更新改为读取热更新清单 `https://oss.030399.xyz/localMusic.json`（字段：`version`、`url`、`md5`、`releaseNotes`、`forceUpdate`），下载后校验 MD5、包名与 versionCode 并调起系统安装；`forceUpdate` 为 `true` 时更新弹窗不可关闭。GitHub Releases 继续作为正式版发布与下载存档，应用内更新不再直接调用 GitHub API。
 
 2.6.2 新增在线歌词匹配与 MP3 歌词嵌入。歌曲操作菜单或全屏歌词顶部放大镜可搜索并预览歌词，默认启用网易云、酷狗、LRCLIB，可在「来源 → 设置与主题 → 歌词源与匹配」开启实验性的 QQ 音乐、酷我及翻译歌词；匹配度按时长、歌名、歌手和专辑排序，支持网易云逐字与翻译歌词。选中的歌词保存在应用内并可“移除匹配歌词”；内置文件夹来源中的 MP3 可在确认框中勾选“同时写入 MP3 标签”，重写 ID3v2 歌词帧并保留封面、其他标签和音频数据（SAF 只读来源与非 MP3 仅保存在应用内）。同时修复音乐库搜索无结果时输入闪退，并在全屏歌词顶部增加“搜索歌词”入口。
 
@@ -84,7 +86,7 @@
 
 - 公开版本通过 [GitHub Releases](https://github.com/mekwenby/LocalMusci/releases/latest) 发布，安装包名为 `LocalMusic-<版本>-release.apk`，并附带同名 `.sha256` 校验文件。下载后请核对 SHA-256。
 - 正式版使用固定签名，后续版本可直接覆盖安装并保留曲库、歌单、主题、歌词设置与播放队列。
-- 应用内更新流程：检查 → 下载 → 校验 SHA-256、包名与 versionCode → 调起系统安装确认。Android 不允许普通应用静默安装；若系统提示需要允许“安装未知应用”，请在系统设置中为本地音乐授权后返回应用继续。部分车机系统可能限制侧载，此时请通过其他方式安装。
+- 应用内更新流程：读取热更新清单 `https://oss.030399.xyz/localMusic.json`（字段：`version`、`url`、`md5`、`releaseNotes`、`forceUpdate`）→ 比较版本 → 下载 APK → 校验 MD5、包名与 versionCode → 调起系统安装确认。`forceUpdate` 为 `true` 时更新弹窗不可关闭，需完成更新后才能继续使用。更新清单地址可在构建时用 `-PupdateManifestUrl=...` 覆盖。Android 不允许普通应用静默安装；若系统提示需要允许“安装未知应用”，请在系统设置中为本地音乐授权后返回应用继续。部分车机系统可能限制侧载，此时请通过其他方式安装。
 - 更新安装完成后应用会重新启动，播放队列恢复为暂停状态。
 - 如果不需要联网检查，可在「来源 → 设置与主题 → 关于本地音乐」关闭“启动时自动检查更新”；关闭后不会发起更新网络请求，手动检查仍仅在点击时访问 GitHub。
 
@@ -174,7 +176,7 @@ node scripts/sync-remote-dist.mjs
 
 正式构建创建并复用 `.signing/local-music-release.p12` 与 `.signing/music-release.properties`，拥有独立的签名身份。CI 通过 GitHub Actions secrets 提供同一签名密钥；`.signing/` 目录不会进入仓库、APK 或源码压缩包。请妥善备份 `.signing` 或 GitHub secrets 对应的密钥以支持后续覆盖升级。
 
-正式安装包由 GitHub Actions 在匹配 `v<versionName>` 的 tag 上构建并发布到 GitHub Releases（例如 `LocalMusic-2.3.1-release.apk`）。正式版与调试版签名不同，首次从调试版转正式版需要卸载调试版；已有正式版后续应使用同一签名覆盖升级，保留音乐库和设置。
+正式安装包由 GitHub Actions 在匹配 `v<versionName>` 的 tag 上构建并发布到 GitHub Releases（例如 `LocalMusic-2.3.1-release.apk`）；应用内检查更新读取上述热更新清单，不再直接调用 GitHub Releases API。正式版与调试版签名不同，首次从调试版转正式版需要卸载调试版；已有正式版后续应使用同一签名覆盖升级，保留音乐库和设置。
 
 ## 验证
 
@@ -195,7 +197,7 @@ node scripts/sync-remote-dist.mjs
 
 ## 实现
 
-`MusicRepository` 使用 SQLite 保存独立文件身份与多来源关联，后台扫描和私有封面缓存，主线程读取内存快照；`LyricsReader`/`EmbeddedLyricsReader` 解析本地标签。`PlaybackService` 独占 ExoPlayer 与 MediaSession，`PlaybackClient` 连接控制器。`UpdateManager` 负责 GitHub Releases 更新检查、下载校验与调起系统安装。`MainActivity`、`MusicTheme`、`FlatArtworkView`、`RecordView`、`CassetteView` 与 `MusicViews` 实现真实原生界面、方形封面、唱片和磁带卷轴动画。
+`MusicRepository` 使用 SQLite 保存独立文件身份与多来源关联，后台扫描和私有封面缓存，主线程读取内存快照；`LyricsReader`/`EmbeddedLyricsReader` 解析本地标签。`PlaybackService` 独占 ExoPlayer 与 MediaSession，`PlaybackClient` 连接控制器。`UpdateManager` 负责读取热更新清单（默认 `https://oss.030399.xyz/localMusic.json`）、下载校验与调起系统安装。`MainActivity`、`MusicTheme`、`FlatArtworkView`、`RecordView`、`CassetteView` 与 `MusicViews` 实现真实原生界面、方形封面、唱片和磁带卷轴动画。
 
 ## 许可证与声明
 

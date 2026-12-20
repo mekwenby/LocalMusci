@@ -1,34 +1,27 @@
 package com.mek.carmusic
 
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 
-internal data class ReleaseAsset(
-    val name: String,
-    val url: String,
-    val size: Long,
-    val digest: String?,
-)
-
 internal data class UpdateRelease(
-    val tag: String,
     val versionName: String,
     val notes: String,
     val apkName: String,
     val apkUrl: String,
-    val apkSize: Long,
-    val sha256Url: String?,
-    val sha256Digest: String?,
+    val apkSize: Long = 0L,
+    val md5Digest: String,
+    val forceUpdate: Boolean = false,
 )
 
-/** Pure helpers for GitHub release selection, version comparison and checksum checks. */
+/** Pure helpers for the OSS hot-update manifest, version comparison and checksum checks. */
 internal object UpdateLogic {
     private val VERSION_PATTERN = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
-    private val ASSET_PATTERN = Regex("^LocalMusic-(\\d+\\.\\d+\\.\\d+)-release\\.apk$")
-    private val SHA256_PATTERN = Regex("[a-fA-F0-9]{64}")
-    private val HEX_PATTERN = Regex("^[a-fA-F0-9]{64}$")
+    private val MD5_PATTERN = Regex("^[a-fA-F0-9]{32}$")
+    private val LOCAL_HOSTS = setOf("127.0.0.1", "localhost", "::1")
 
     fun parseVersion(text: String): IntArray? {
         val match = VERSION_PATTERN.matchEntire(text.trim()) ?: return null
@@ -53,60 +46,72 @@ internal object UpdateLogic {
         return false
     }
 
-    fun isAllowedAssetUrl(url: String, repo: String, allowNonGitHubHosts: Boolean = false): Boolean {
-        if (allowNonGitHubHosts) return url.startsWith("https://") || url.startsWith("http://")
+    /** HTTPS is required for update resources; only DEBUG may opt into loopback HTTP tests. */
+    fun isAllowedUpdateUrl(url: String, allowLocalHttp: Boolean = false): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
         val host = uri.host?.lowercase(Locale.ROOT) ?: return false
-        if (host == "github.com") {
-            return uri.path.orEmpty().startsWith("/$repo/releases/download/", ignoreCase = true)
-        }
-        return host == "api.github.com" || host.endsWith(".githubusercontent.com")
+        if (uri.userInfo != null || uri.rawFragment != null) return false
+        if (scheme == "https") return true
+        return allowLocalHttp && scheme == "http" && host in LOCAL_HOSTS
     }
 
-    fun selectRelease(
-        tag: String,
-        draft: Boolean,
-        prerelease: Boolean,
-        notes: String,
-        assets: List<ReleaseAsset>,
-        repo: String,
-        allowNonGitHubHosts: Boolean = false,
-    ): UpdateRelease? {
-        if (draft || prerelease) return null
-        val version = versionFromTag(tag) ?: return null
-        val expectedName = "LocalMusic-$version-release.apk"
-        val apk = assets.firstOrNull { it.name == expectedName }
-            ?: assets.firstOrNull {
-                val match = ASSET_PATTERN.matchEntire(it.name) ?: return@firstOrNull false
-                match.groupValues[1] == version
-            } ?: return null
-        if (!isAllowedAssetUrl(apk.url, repo, allowNonGitHubHosts)) return null
-        val checksumAsset = assets.firstOrNull { it.name == "${apk.name}.sha256" }
-            ?.takeIf { isAllowedAssetUrl(it.url, repo, allowNonGitHubHosts) }
-        val digest = apk.digest
-            ?.removePrefix("sha256:")
-            ?.takeIf { HEX_PATTERN.matches(it) }
-            ?.lowercase(Locale.ROOT)
+    fun parseMd5(text: String): String? {
+        val value = text.trim()
+        return if (MD5_PATTERN.matches(value)) value.lowercase(Locale.ROOT) else null
+    }
+
+    /**
+     * Parses the hot-update manifest:
+     * `{"version":"2.6.2","url":"https://...apk","md5":"...","releaseNotes":"...","forceUpdate":false}`
+     */
+    fun parseManifest(json: String, allowLocalHttp: Boolean = false): UpdateRelease {
+        val root = try {
+            JSONObject(json)
+        } catch (e: JSONException) {
+            throw IllegalArgumentException("更新清单不是有效的 JSON", e)
+        }
+        val versionText = text(root, "version")
+        val version = versionFromTag(versionText)
+            ?: throw IllegalArgumentException("更新清单 version 无效")
+        val url = text(root, "url")
+        if (url.isEmpty()) throw IllegalArgumentException("更新清单缺少下载地址 url")
+        if (!isAllowedUpdateUrl(url, allowLocalHttp)) throw IllegalArgumentException("下载地址必须使用 https://")
+        val md5Text = text(root, "md5")
+        if (md5Text.isEmpty()) throw IllegalArgumentException("更新清单缺少 md5 校验值")
+        val md5 = parseMd5(md5Text) ?: throw IllegalArgumentException("更新清单 md5 格式无效")
+        val notes = text(root, "releaseNotes")
+        val forceUpdate = !root.isNull("forceUpdate") && root.optBoolean("forceUpdate", false)
         return UpdateRelease(
-            tag = tag,
             versionName = version,
-            notes = notes.trim(),
-            apkName = apk.name,
-            apkUrl = apk.url,
-            apkSize = apk.size,
-            sha256Url = checksumAsset?.url,
-            sha256Digest = digest,
+            notes = notes,
+            apkName = apkFileName(url, version),
+            apkUrl = url,
+            apkSize = 0L,
+            md5Digest = md5,
+            forceUpdate = forceUpdate,
         )
     }
 
-    fun parseChecksum(text: String): String? = SHA256_PATTERN.find(text)?.value?.lowercase(Locale.ROOT)
+    private fun text(root: JSONObject, key: String): String =
+        if (root.isNull(key)) "" else root.optString(key).trim()
 
-    fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    private fun apkFileName(url: String, version: String): String {
+        val segment = runCatching { URI(url).rawPath }.getOrNull().orEmpty().substringAfterLast('/')
+        val safe = segment.takeIf { name ->
+            name.endsWith(".apk", ignoreCase = true) &&
+                name.length <= 100 &&
+                name.all { it.isLetterOrDigit() || it in "._-" } &&
+                !name.startsWith(".")
+        }
+        return safe ?: "LocalMusic-$version.apk"
+    }
 
-    fun sha256Hex(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
+    fun md5Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    fun md5Hex(file: File): String {
+        val digest = MessageDigest.getInstance("MD5")
         file.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {

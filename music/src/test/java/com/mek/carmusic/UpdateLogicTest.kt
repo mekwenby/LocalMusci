@@ -2,7 +2,6 @@ package com.mek.carmusic
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +11,7 @@ class UpdateLogicTest {
     @Test fun parsesAndComparesVersions() {
         assertEquals(listOf(2, 2, 0), UpdateLogic.parseVersion("v2.2.0")?.toList())
         assertEquals("2.2.0", UpdateLogic.versionFromTag("v2.2.0"))
+        assertEquals("2.6.2", UpdateLogic.versionFromTag("2.6.2"))
         assertNull(UpdateLogic.parseVersion("2.2"))
         assertTrue(UpdateLogic.isNewer("2.2.1", "2.2.0"))
         assertTrue(UpdateLogic.isNewer("2.3.0", "2.2.9"))
@@ -21,97 +21,88 @@ class UpdateLogicTest {
         assertFalse(UpdateLogic.isNewer("garbage", "2.2.0"))
     }
 
-    @Test fun selectsReleaseAssetAndChecksum() {
-        val repo = "example/LocalMusic"
-        val digest = "A".repeat(64)
-        val assets = listOf(
-            ReleaseAsset("notes.txt", "https://github.com/$repo/releases/download/v2.2.1/notes.txt", 10, null),
-            ReleaseAsset(
-                "LocalMusic-2.2.1-release.apk",
-                "https://github.com/$repo/releases/download/v2.2.1/LocalMusic-2.2.1-release.apk",
-                12345678,
-                "sha256:$digest",
-            ),
-            ReleaseAsset(
-                "LocalMusic-2.2.1-release.apk.sha256",
-                "https://github.com/$repo/releases/download/v2.2.1/LocalMusic-2.2.1-release.apk.sha256",
-                96,
-                null,
-            ),
-        )
-        val release = UpdateLogic.selectRelease("v2.2.1", false, false, "  更新说明  ", assets, repo)
-        assertNotNull(release)
-        release!!
-        assertEquals("2.2.1", release.versionName)
-        assertEquals("LocalMusic-2.2.1-release.apk", release.apkName)
-        assertEquals(12345678L, release.apkSize)
-        assertEquals("更新说明", release.notes)
-        assertEquals(digest.lowercase(), release.sha256Digest)
-        assertEquals(
-            "https://github.com/$repo/releases/download/v2.2.1/LocalMusic-2.2.1-release.apk.sha256",
-            release.sha256Url,
-        )
-
-        assertNull(UpdateLogic.selectRelease("v2.2.1", draft = true, prerelease = false, "", assets, repo))
-        assertNull(UpdateLogic.selectRelease("v2.2.1", draft = false, prerelease = true, "", assets, repo))
-        assertNull(UpdateLogic.selectRelease("not-a-tag", false, false, "", assets, repo))
-        assertNull(UpdateLogic.selectRelease("v2.2.2", false, false, "", assets, repo))
+    @Test fun parsesHotUpdateManifest() {
+        val manifest = """
+            {
+              "version": "2.6.2",
+              "url": "https://oss.030399.xyz/files/LocalMusic-2.6.2-release.apk",
+              "md5": "900150983CD24FB0D6963F7D28E17F72",
+              "releaseNotes": "  修复若干问题\n新增功能  ",
+              "forceUpdate": true
+            }
+        """.trimIndent()
+        val release = UpdateLogic.parseManifest(manifest)
+        assertEquals("2.6.2", release.versionName)
+        assertEquals("https://oss.030399.xyz/files/LocalMusic-2.6.2-release.apk", release.apkUrl)
+        assertEquals("LocalMusic-2.6.2-release.apk", release.apkName)
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", release.md5Digest)
+        assertEquals("修复若干问题\n新增功能", release.notes)
+        assertEquals(0L, release.apkSize)
+        assertTrue(release.forceUpdate)
+        assertEquals("2.7.0", UpdateLogic.parseManifest(manifest.replace("2.6.2", "v2.7.0")).versionName)
     }
 
-    @Test fun rejectsAssetsOutsideGitHubReleaseHosts() {
-        val repo = "example/LocalMusic"
-        val assets = listOf(
-            ReleaseAsset(
-                "LocalMusic-2.2.1-release.apk",
-                "http://github.com/$repo/releases/download/v2.2.1/LocalMusic-2.2.1-release.apk",
-                1,
-                null,
-            ),
-        )
-        assertNull(UpdateLogic.selectRelease("v2.2.1", false, false, "", assets, repo))
-        val wrongRepo = assets.map { it.copy(url = "https://github.com/other/LocalMusic/releases/download/v2.2.1/LocalMusic-2.2.1-release.apk") }
-        assertNull(UpdateLogic.selectRelease("v2.2.1", false, false, "", wrongRepo, repo))
-        assertTrue(
-            UpdateLogic.isAllowedAssetUrl(
-                "https://objects.githubusercontent.com/github-production-release-asset/1/2?file=x.apk",
-                repo,
-            ),
-        )
-        assertFalse(UpdateLogic.isAllowedAssetUrl("https://evil.example/LocalMusic-2.2.1-release.apk", repo))
-        assertTrue(
-            UpdateLogic.isAllowedAssetUrl(
-                "http://127.0.0.1:8080/LocalMusic-2.2.1-release.apk",
-                repo,
-                allowNonGitHubHosts = true,
-            ),
-        )
+    @Test fun manifestDefaultsForceUpdateAndDerivesSafeApkName() {
+        val base = """{"version":"2.7.0","url":"%s","md5":"900150983cd24fb0d6963f7d28e17f72"}"""
+        val downloadUrl = "https://oss.030399.xyz/download?id=1"
+        val release = UpdateLogic.parseManifest(base.format(downloadUrl))
+        assertEquals("LocalMusic-2.7.0.apk", release.apkName)
+        assertFalse(release.forceUpdate)
+        assertEquals("", release.notes)
+        val badName = UpdateLogic.parseManifest(base.format("https://oss.030399.xyz/..%2Fevil.apk"))
+        assertEquals("LocalMusic-2.7.0.apk", badName.apkName)
     }
 
-    @Test fun parsesChecksumsAndComputesSha256() {
+    @Test fun rejectsInvalidManifests() {
+        fun invalid(json: String, allowLocalHttp: Boolean = false): String? =
+            runCatching { UpdateLogic.parseManifest(json, allowLocalHttp) }.exceptionOrNull()?.message
+        assertTrue(invalid("not json")!!.contains("JSON"))
+        assertTrue(invalid("""{"url":"https://oss.030399.xyz/a.apk","md5":"900150983cd24fb0d6963f7d28e17f72"}""")!!.contains("version"))
+        assertTrue(invalid("""{"version":"2.7","url":"https://oss.030399.xyz/a.apk","md5":"900150983cd24fb0d6963f7d28e17f72"}""")!!.contains("version"))
+        assertTrue(invalid("""{"version":"2.7.0","md5":"900150983cd24fb0d6963f7d28e17f72"}""")!!.contains("url"))
+        assertTrue(invalid("""{"version":"2.7.0","url":"http://oss.030399.xyz/a.apk","md5":"900150983cd24fb0d6963f7d28e17f72"}""")!!.contains("https"))
+        assertTrue(invalid("""{"version":"2.7.0","url":"https://oss.030399.xyz/a.apk","md5":"1234"}""")!!.contains("md5"))
+        assertTrue(invalid("""{"version":"2.7.0","url":"https://oss.030399.xyz/a.apk"}""")!!.contains("md5"))
+        assertTrue(invalid("""{"version":"2.7.0","url":"https://oss.030399.xyz/a.apk","md5":null}""")!!.contains("md5"))
+        assertNull(invalid("""{"version":"2.7.0","url":"http://127.0.0.1:8080/a.apk","md5":"900150983cd24fb0d6963f7d28e17f72"}""", allowLocalHttp = true))
+        assertTrue(invalid("""{"version":"2.7.0","url":"http://example.com/a.apk","md5":"900150983cd24fb0d6963f7d28e17f72"}""", allowLocalHttp = true)!!.contains("https"))
+    }
+
+    @Test fun validatesUpdateUrls() {
+        assertTrue(UpdateLogic.isAllowedUpdateUrl("https://oss.030399.xyz/localMusic.json"))
+        assertTrue(UpdateLogic.isAllowedUpdateUrl("https://oss.030399.xyz/files/LocalMusic-2.6.2-release.apk?sig=x"))
+        assertFalse(UpdateLogic.isAllowedUpdateUrl("http://oss.030399.333.xyz/localMusic.json"))
+        assertFalse(UpdateLogic.isAllowedUpdateUrl("https://user:pass@oss.030399.xyz/a.apk"))
+        assertFalse(UpdateLogic.isAllowedUpdateUrl("https://oss.030399.xyz/a.apk#frag"))
+        assertFalse(UpdateLogic.isAllowedUpdateUrl("ftp://oss.030399.xyz/a.apk"))
+        assertTrue(UpdateLogic.isAllowedUpdateUrl("http://127.0.0.1:8080/a.apk", allowLocalHttp = true))
+        assertTrue(UpdateLogic.isAllowedUpdateUrl("http://localhost:8080/a.apk", allowLocalHttp = true))
+        assertFalse(UpdateLogic.isAllowedUpdateUrl("http://127.0.0.1:8080/a.apk"))
+    }
+
+    @Test fun parsesMd5AndComputesFileMd5() {
         val bytes = "abc".toByteArray()
-        val expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        assertEquals(expected, UpdateLogic.sha256Hex(bytes))
+        val expected = "900150983cd24fb0d6963f7d28e17f72"
+        assertEquals(expected, UpdateLogic.md5Hex(bytes))
         val temp = File.createTempFile("localmusic-update", ".apk")
         try {
             temp.writeBytes(bytes)
-            assertEquals(expected, UpdateLogic.sha256Hex(temp))
+            assertEquals(expected, UpdateLogic.md5Hex(temp))
         } finally {
             temp.delete()
         }
-        assertEquals(
-            expected,
-            UpdateLogic.parseChecksum("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  LocalMusic-2.2.1-release.apk\n"),
-        )
-        assertNull(UpdateLogic.parseChecksum("not a checksum"))
-        assertNull(UpdateLogic.parseChecksum("1234"))
+        assertEquals(expected, UpdateLogic.parseMd5(" 900150983CD24FB0D6963F7D28E17F72 "))
+        assertNull(UpdateLogic.parseMd5("not-a-checksum"))
+        assertNull(UpdateLogic.parseMd5("1234"))
+        assertNull(UpdateLogic.parseMd5("900150983cd24fb0d6963f7d28e17f72 extra"))
     }
 
     @Test fun validatesDownloadedApkIdentityAndVersion() {
         assertNull(UpdateLogic.validateInstalledApk("com.mek.carmusic", 34, "com.mek.carmusic", 33))
-        assertNotNull(UpdateLogic.validateInstalledApk("com.other.app", 34, "com.mek.carmusic", 33))
-        assertNotNull(UpdateLogic.validateInstalledApk("com.mek.carmusic", 33, "com.mek.carmusic", 33))
-        assertNotNull(UpdateLogic.validateInstalledApk("com.mek.carmusic", 32, "com.mek.carmusic", 33))
-        assertNotNull(UpdateLogic.validateInstalledApk(null, 34, "com.mek.carmusic", 33))
+        assertTrue(UpdateLogic.validateInstalledApk("com.other.app", 34, "com.mek.carmusic", 33) != null)
+        assertTrue(UpdateLogic.validateInstalledApk("com.mek.carmusic", 33, "com.mek.carmusic", 33) != null)
+        assertTrue(UpdateLogic.validateInstalledApk("com.mek.carmusic", 32, "com.mek.carmusic", 33) != null)
+        assertTrue(UpdateLogic.validateInstalledApk(null, 34, "com.mek.carmusic", 33) != null)
     }
 
     @Test fun formatsDownloadSize() {

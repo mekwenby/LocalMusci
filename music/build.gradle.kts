@@ -7,6 +7,7 @@ val musicSigning = Properties().apply { if (signingFile.isFile) signingFile.inpu
 val envStoreFile = System.getenv("MUSIC_STORE_FILE")?.takeIf { it.isNotBlank() }
 val hasSigning = signingFile.isFile || envStoreFile != null
 val updateRepo = (project.findProperty("updateRepo") as String?)?.trim().takeUnless { it.isNullOrEmpty() } ?: "mekwenby/LocalMusci"
+val updateManifestUrl = (project.findProperty("updateManifestUrl") as String?)?.trim().takeUnless { it.isNullOrEmpty() } ?: "https://oss.030399.xyz/localMusic.json"
 
 android {
     namespace = "com.mek.carmusic"
@@ -15,9 +16,10 @@ android {
         applicationId = "com.mek.carmusic"
         minSdk = 30
         targetSdk = 35
-        versionCode = 45
-        versionName = "2.6.2"
+        versionCode = 46
+        versionName = "2.6.3"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { buildConfig = true }

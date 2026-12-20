@@ -2607,7 +2607,7 @@ class MainActivity : Activity() {
         center.section("关于", "关于本地音乐")
         center.note("本地音乐  ${BuildConfig.VERSION_NAME}  ·  构建 ${BuildConfig.VERSION_CODE}\nAndroid ${Build.VERSION.RELEASE}  ·  ${Build.MODEL}")
             .tag = "settings_version"
-        center.entry("refresh", "检查更新", prefs.getString("update_last_status", null) ?: "通过 GitHub Releases 检查新版本") {
+        center.entry("refresh", "检查更新", prefs.getString("update_last_status", null) ?: "通过更新清单检查新版本") {
             dialog.dismiss()
             showUpdateDialog()
         }.tag = "settings_update"
@@ -2625,7 +2625,7 @@ class MainActivity : Activity() {
                 toast(if (checked) "已开启启动时自动检查更新" else "已关闭自动检查更新")
             }
         })
-        center.note("仅访问 GitHub Releases 检查与下载更新，不发送曲库或播放数据；关闭后不发起网络请求。")
+        center.note("仅访问更新清单和安装包地址检查与下载更新，不发送曲库或播放数据；关闭后不发起网络请求。")
         holder.addView(space(16))
         showPreparedDialog(dialog, .93f, (resources.displayMetrics.heightPixels * .88f).toInt())
     }
@@ -2642,7 +2642,11 @@ class MainActivity : Activity() {
             when (result) {
                 is UpdateManager.CheckResult.Available -> {
                     prefs.edit().putString("update_last_status", "发现新版本 ${result.release.versionName}").apply()
-                    if (updateDialog?.isShowing != true) toast("发现新版本 ${result.release.versionName}，可在设置中检查更新")
+                    if (result.release.forceUpdate) {
+                        if (updateDialog?.isShowing != true) showUpdateDialog()
+                    } else if (updateDialog?.isShowing != true) {
+                        toast("发现新版本 ${result.release.versionName}，可在设置中检查更新")
+                    }
                 }
                 is UpdateManager.CheckResult.UpToDate ->
                     prefs.edit().putString("update_last_status", "已是最新版本").apply()
@@ -2721,7 +2725,11 @@ class MainActivity : Activity() {
         status.text = "正在检查更新…"
         updateDialogProgress?.visibility = View.GONE
         dialogUpdateAction(null, null)
-        updateDialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = true
+        updateDialog?.setCancelable(true)
+        updateDialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply {
+            visibility = View.VISIBLE
+            isEnabled = true
+        }
         updates.checkForUpdate { result ->
             if (isDestroyed || isFinishing || updateDialog?.isShowing != true) return@checkForUpdate
             when (result) {
@@ -2729,9 +2737,18 @@ class MainActivity : Activity() {
                     prefs.edit().putString("update_last_status", "发现新版本 ${result.release.versionName}").apply()
                     val size = UpdateLogic.formatSize(result.release.apkSize)
                     val notes = result.release.notes.take(1200).ifBlank { "暂无更新说明" }
+                    val tail = if (result.release.forceUpdate) {
+                        "此版本为强制更新，请完成更新后继续使用。"
+                    } else {
+                        "安装更新会关闭应用并中断当前播放；更新后播放队列恢复为暂停。"
+                    }
                     status.text = "发现新版本 ${result.release.versionName}\n当前版本 ${BuildConfig.VERSION_NAME}" +
                         (if (size.isNotEmpty()) " · $size" else "") +
-                        "\n\n$notes\n\n安装更新会关闭应用并中断当前播放；更新后播放队列恢复为暂停。"
+                        "\n\n$notes\n\n$tail"
+                    if (result.release.forceUpdate) {
+                        updateDialog?.setCancelable(false)
+                        updateDialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.visibility = View.GONE
+                    }
                     dialogUpdateAction("下载并安装") { startUpdateDownload(result.release) }
                 }
                 is UpdateManager.CheckResult.UpToDate -> {
