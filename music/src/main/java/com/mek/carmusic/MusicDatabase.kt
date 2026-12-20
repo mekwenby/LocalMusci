@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /** File identities live independently from directory grants and user playlists. */
-class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 5) {
+class MusicDatabase(context: Context, name: String = "music-library.db") : SQLiteOpenHelper(context, name, null, 6) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE sources (
@@ -33,6 +33,7 @@ class MusicDatabase(context: Context, name: String = "music-library.db") : SQLit
             position INTEGER NOT NULL, PRIMARY KEY(playlist_id, track_id))""")
         db.execSQL("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         createTrackLyrics(db)
+        createWebDavTables(db)
         db.execSQL("INSERT INTO playlists(name, favorite) VALUES('收藏', 1)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -51,6 +52,26 @@ class MusicDatabase(context: Context, name: String = "music-library.db") : SQLit
             db.execSQL("ALTER TABLE sources ADD COLUMN last_modified TEXT")
         }
         if (oldVersion < 5) createTrackLyrics(db)
+        if (oldVersion < 6) createWebDavTables(db)
+    }
+
+    private fun createWebDavTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS webdav_mounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, base_url TEXT NOT NULL,
+            destination_uri TEXT NOT NULL, destination_label TEXT NOT NULL, destination_source_id INTEGER,
+            allow_cleartext INTEGER NOT NULL DEFAULT 0, cert_sha256 TEXT,
+            status TEXT NOT NULL DEFAULT 'UNCHECKED', detail TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS webdav_downloads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mount_id INTEGER NOT NULL REFERENCES webdav_mounts(id) ON DELETE CASCADE,
+            remote_path TEXT NOT NULL, remote_url TEXT NOT NULL,
+            target_dir TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL, overwrite INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL, bytes_done INTEGER NOT NULL DEFAULT 0, bytes_total INTEGER NOT NULL DEFAULT -1,
+            etag TEXT, last_modified TEXT, error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS webdav_downloads_mount ON webdav_downloads(mount_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS webdav_downloads_state ON webdav_downloads(state)")
     }
 
     private fun createTrackLyrics(db: SQLiteDatabase) {

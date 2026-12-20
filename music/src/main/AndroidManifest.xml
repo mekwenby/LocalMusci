@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -15,7 +17,8 @@
         <package android:name="com.autolink.diminteraction" />
     </queries>
     <application android:name=".MusicApplication" android:allowBackup="false" android:label="@string/app_name"
-        android:icon="@drawable/ic_music" android:theme="@style/MusicAppTheme" android:supportsRtl="true">
+        android:icon="@drawable/ic_music" android:theme="@style/MusicAppTheme" android:supportsRtl="true"
+        android:networkSecurityConfig="@xml/network_security_config">
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -28,6 +31,7 @@
         <receiver android:name=".MusicMediaButtonReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
         </receiver>
+        <service android:name=".WebDavDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
         <provider android:name=".MusicArtworkProvider" android:authorities="${applicationId}.artwork"
             android:exported="true" android:grantUriPermissions="false" />

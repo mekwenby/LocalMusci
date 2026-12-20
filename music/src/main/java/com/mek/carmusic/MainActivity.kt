@@ -54,6 +54,10 @@ class MainActivity : Activity() {
     private var replacementSource: Long? = null
     private var localReplacementSource: Long? = null
     private var localPicker: LocalDirectoryPicker? = null
+    private var webdavUi: WebDavUi? = null
+    private var webdavDestinationCallback: ((WebDavDestination?) -> Unit)? = null
+    private var pendingStorageAction: (() -> Unit)? = null
+    private var pendingNotificationAction: (() -> Unit)? = null
     private var lyricMatchDialog: LyricMatchDialog? = null
     private var scale = 1f
     private var buttonStyle = "AUTO"
@@ -214,6 +218,19 @@ class MainActivity : Activity() {
         updates = UpdateManager(applicationContext)
         window.setDecorFitsSystemWindows(false)
         buildShell()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_WEBDAV_DOWNLOADS, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_WEBDAV_DOWNLOADS)
+            window.decorView.post { if (!isDestroyed) openWebDav(showDownloads = true) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_WEBDAV_DOWNLOADS, false)) {
+            intent.removeExtra(EXTRA_OPEN_WEBDAV_DOWNLOADS)
+            openWebDav(showDownloads = true)
+        }
     }
 
     override fun onResume() {
@@ -936,6 +953,8 @@ class MainActivity : Activity() {
         moreActions.addView(button("浏览本机 / U盘", false, "folder") { openLocalDirectory() }, LinearLayout.LayoutParams(0, dp(46), 1f))
         moreActions.addView(button("添加在线音乐库", false, "cloud") { showRemoteSourceDialog(null) }
             .apply { tag = "source_add_online"; contentDescription = "添加在线音乐库" }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(10) })
+        moreActions.addView(button("WebDAV 下载", false, "cloud") { openWebDav(false) }
+            .apply { tag = "source_webdav"; contentDescription = "WebDAV 下载" }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(10) })
         body.addView(moreActions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
         if (library.sources.isEmpty()) {
             body.addView(emptyPanel("从你的音乐开始", "选择一个或多个音乐文件夹\n支持内置存储和外置 U盘\n\n请选择具体文件夹，例如 Music"), LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1187,7 +1206,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun requestFullStorageAccess() {
-        if (LocalStorageAccess.hasFullAccess(this)) { showLocalDirectoryPicker(); return }
+        if (LocalStorageAccess.hasFullAccess(this)) { afterStorageGranted(); return }
         val intents = listOf(
             Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")),
             Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
@@ -1202,7 +1221,7 @@ class MainActivity : Activity() {
 
     private fun requestAudioReadPermission() {
         if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this)) {
-            showLocalDirectoryPicker(); return
+            afterStorageGranted(); return
         }
         val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
         requestPermissions(arrayOf(permission), 403)
@@ -1223,19 +1242,147 @@ class MainActivity : Activity() {
         }.also { it.show(initial) }
     }
 
+    private fun afterStorageGranted() {
+        val action = pendingStorageAction
+        pendingStorageAction = null
+        if (action != null) action()
+        else {
+            repository.refreshSourceAvailability()
+            showLocalDirectoryPicker()
+        }
+    }
+
+    private fun openWebDav(showDownloads: Boolean) {
+        val ui = WebDavUi(
+            this, theme, scale, (application as MusicApplication).webDavManager,
+            pickFolder = { callback -> chooseWebDavFolder(callback) },
+            ensureNotifications = { action -> ensureDownloadNotification(action) },
+        )
+        webdavUi = ui
+        if (showDownloads) ui.showDownloads() else ui.showMounts()
+    }
+
+    private fun chooseWebDavFolder(onPicked: (WebDavDestination?) -> Unit) {
+        webdavDestinationCallback = onPicked
+        val dialog = showDialog(
+            dialogBuilder("选择下载文件夹")
+                .setMessage("文件会直接下载到这个本地文件夹，并保持服务器上的子文件夹结构。\n\n音频下载完成后由本地扫描加入曲库，其他文件只保存在文件夹中。")
+                .setNegativeButton("取消", null).setNeutralButton("系统选择器", null).setPositiveButton("本机 / U盘", null)
+        )
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            webdavDestinationCallback = null
+            dialog.dismiss()
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            dialog.dismiss()
+            pickWebDavFilePath()
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            dialog.dismiss()
+            pickWebDavTree()
+        }
+    }
+
+    private fun pickWebDavFilePath() {
+        if (!LocalStorageAccess.hasFullAccess(this)) {
+            pendingStorageAction = {
+                if (LocalStorageAccess.hasFullAccess(this)) startWebDavFilePicker()
+                else {
+                    webdavDestinationCallback = null
+                    toast("写入本机文件夹需要完整存储访问；也可以使用“系统选择器”选择文件夹")
+                }
+            }
+            showLocalStoragePermission()
+            return
+        }
+        startWebDavFilePicker()
+    }
+
+    private fun startWebDavFilePicker() {
+        if (isDestroyed || isFinishing) return
+        val initial = File(android.os.Environment.getExternalStorageDirectory(), "Music").takeIf { it.isDirectory }
+            ?: android.os.Environment.getExternalStorageDirectory()
+        localPicker?.dismiss()
+        localPicker = LocalDirectoryPicker(this, theme, scale, {
+            pendingStorageAction = { startWebDavFilePicker() }
+            showLocalStoragePermission()
+        }) { directory ->
+            val callback = webdavDestinationCallback
+            webdavDestinationCallback = null
+            if (callback != null) {
+                runCatching { directory.canonicalFile }.onSuccess { folder ->
+                    callback(WebDavDestination(Uri.fromFile(folder).toString(), folder.absolutePath))
+                }.onFailure { toast("无法读取所选文件夹") }
+            }
+        }.also { it.show(initial) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickWebDavTree() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+        }
+        runCatching { startActivityForResult(intent, 404) }.onFailure {
+            webdavDestinationCallback = null
+            toast("此设备没有系统文件夹选择器，请使用“本机 / U盘”")
+        }
+    }
+
+    private fun ensureDownloadNotification(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            action()
+            return
+        }
+        pendingNotificationAction = action
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 405)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 405) {
+            val action = pendingNotificationAction
+            pendingNotificationAction = null
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                toast("未允许通知，下载仍会继续，进度可在下载中心查看")
+            }
+            action?.invoke()
+            return
+        }
         if (requestCode != 403) return
-        if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this)) showLocalDirectoryPicker()
-        else toast("未获得音乐读取权限，可在来源页再次授权")
+        if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this)) afterStorageGranted()
+        else {
+            pendingStorageAction = null
+            toast("未获得音乐读取权限，可在来源页再次授权")
+        }
     }
     @Deprecated("SAF result supported on API 30+")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 402) {
             if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this)) {
-                repository.refreshSourceAvailability(); showLocalDirectoryPicker()
-            } else toast("尚未允许存储访问，可使用“浏览本机 / U盘”再次授权")
+                afterStorageGranted()
+            } else {
+                pendingStorageAction = null
+                toast("尚未允许存储访问，可使用“浏览本机 / U盘”再次授权")
+            }
+            return
+        }
+        if (requestCode == 404) {
+            if (resultCode != RESULT_OK) { webdavDestinationCallback = null; return }
+            val uri = data?.data ?: run { webdavDestinationCallback = null; return }
+            val callback = webdavDestinationCallback ?: return
+            webdavDestinationCallback = null
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                val docId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+                val label = docId.substringAfter(':', docId).ifBlank { "系统文件夹" }
+                callback(WebDavDestination(uri.toString(), label))
+            } catch (e: SecurityException) {
+                toast("系统没有授予这个文件夹的写入权限，请重新选择")
+            }
             return
         }
         if (requestCode != 401) return
@@ -2838,4 +2985,5 @@ class MainActivity : Activity() {
                 toast("诊断信息已复制")
             })
     }
-}
+
+    }

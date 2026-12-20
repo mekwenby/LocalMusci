@@ -643,7 +643,7 @@ class RemoteLibraryDeviceTest {
         val upgraded = MusicDatabase(context, dbName)
         try {
             val writable = upgraded.writableDatabase
-            assertEquals(4, writable.version)
+            assertEquals(6, writable.version)
             writable.rawQuery("SELECT kind, etag, last_modified FROM sources WHERE id = 1", null).use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("LOCAL", c.getString(0))

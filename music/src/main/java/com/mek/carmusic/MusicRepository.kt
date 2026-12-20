@@ -36,7 +36,7 @@ import org.json.JSONObject
 class MusicRepository(context: Context) {
     private val app = context.applicationContext
     private val resolver = app.contentResolver
-    private val database = MusicDatabase(app)
+    internal val database = MusicDatabase(app)
     private val lock = Any()
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
@@ -96,7 +96,7 @@ class MusicRepository(context: Context) {
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
     fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
 
-    fun addSource(treeUri: Uri, replacementSourceId: Long? = null): Long {
+    fun addSource(treeUri: Uri, replacementSourceId: Long? = null, writable: Boolean = false): Long {
         require(DocumentsContract.isTreeUri(treeUri)) { "请选择一个音乐文件夹" }
         if (replacementSourceId != null) {
             val original = synchronized(lock) { sourceUriLocked(replacementSourceId) } ?: throw IllegalArgumentException("来源已被移除")
@@ -105,8 +105,12 @@ class MusicRepository(context: Context) {
                 "请重新选择原来的音乐文件夹；其他文件夹请使用“添加目录”"
             }
         }
-        try { resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        catch (e: SecurityException) { throw IllegalArgumentException("无法保存文件夹读取权限，请通过系统文件夹选择器重新选择", e) }
+        val grant = if (writable) Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION
+        try { resolver.takePersistableUriPermission(treeUri, grant) }
+        catch (e: SecurityException) {
+            if (writable) throw IllegalArgumentException("无法保存文件夹写入权限，请重新选择允许写入的目录", e)
+            throw IllegalArgumentException("无法保存文件夹读取权限，请通过系统文件夹选择器重新选择", e)
+        }
         val info = try { describeSource(treeUri) } catch (e: Exception) {
             throw IllegalArgumentException("无法读取该文件夹，请检查U盘连接和读取权限", e)
         }

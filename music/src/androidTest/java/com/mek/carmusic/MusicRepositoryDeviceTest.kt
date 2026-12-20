@@ -187,7 +187,7 @@ class MusicRepositoryDeviceTest {
                     while (cursor.moveToNext()) values.add(cursor.getString(0) to cursor.getInt(1))
                     assertEquals(listOf("READY" to 1, "OFFLINE" to 0, "PERMISSION_REQUIRED" to 0, "ERROR" to 1, "SCANNING" to 0), values)
                 }
-                assertEquals(4, helper.readableDatabase.version)
+                assertEquals(6, helper.readableDatabase.version)
             }
         } finally { app.deleteDatabase(name) }
     }
