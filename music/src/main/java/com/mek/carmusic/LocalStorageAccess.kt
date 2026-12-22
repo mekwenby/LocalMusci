@@ -24,6 +24,28 @@ object LocalStorageAccess {
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE,
     ) == PackageManager.PERMISSION_GRANTED
 
+    /** App-owned Android/media directories, readable and writable without any storage permission. */
+    @Suppress("DEPRECATION")
+    fun appMediaDirs(context: Context): List<File> =
+        runCatching { context.externalMediaDirs.filterNotNull().toList() }.getOrDefault(emptyList())
+
+    /**
+     * Built-in download folder for devices without a system directory picker or all-files access.
+     * Prefers Android/media/<package>/Music so the vehicle media service can traverse it; falls back
+     * to internal app storage only when external media storage is unavailable.
+     */
+    fun appDownloadDirectory(context: Context): File? {
+        val candidates = buildList {
+            appMediaDirs(context).firstOrNull()?.let { add(File(it, "Music")) }
+            add(File(context.filesDir, "Music"))
+        }
+        for (candidate in candidates) {
+            val folder = runCatching { candidate.canonicalFile }.getOrNull() ?: continue
+            if (folder.isDirectory || folder.mkdirs()) return folder
+        }
+        return null
+    }
+
     fun roots(context: Context): List<StorageRoot> = mounts(context).values
         .filter { it.mounted != false && it.root.directory.isDirectory && !restricted(it.root.directory, context) }
         .filter { !it.root.directory.path.startsWith("/mnt/media_rw/") || canList(it.root.directory) }
@@ -149,6 +171,7 @@ object LocalStorageAccess {
             add(File(context.applicationInfo.dataDir))
             addAll(runCatching { context.getExternalFilesDirs(null).filterNotNull() }.getOrDefault(emptyList()))
             addAll(runCatching { context.externalCacheDirs.filterNotNull() }.getOrDefault(emptyList()))
+            addAll(appMediaDirs(context))
         }
         return privateRoots.any { root -> canonical(root)?.let { inside(directory, it) } == true }
     }

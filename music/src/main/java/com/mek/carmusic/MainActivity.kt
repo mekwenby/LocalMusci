@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private var webdavUi: WebDavUi? = null
     private var webdavDestinationCallback: ((WebDavDestination?) -> Unit)? = null
     private var pendingStorageAction: (() -> Unit)? = null
+    private var webDavStorageGrantPending = false
     private var pendingNotificationAction: (() -> Unit)? = null
     private var lyricMatchDialog: LyricMatchDialog? = null
     private var scale = 1f
@@ -211,6 +212,7 @@ class MainActivity : Activity() {
         fullscreenLyrics = savedInstanceState?.getBoolean("fullscreenLyrics") ?: false
         replacementSource = savedInstanceState?.getLong("replacement", -1L)?.takeIf { it >= 0 }
         localReplacementSource = savedInstanceState?.getLong("localReplacement", -1L)?.takeIf { it >= 0 }
+        webDavStorageGrantPending = savedInstanceState?.getBoolean("webDavStorageGrantPending") ?: false
         library = repository.snapshot()
         refreshFavorites()
         playback = PlaybackClient(this)
@@ -280,6 +282,7 @@ class MainActivity : Activity() {
         outState.putLong("playlist", selectedPlaylist); outState.putString("group", groupKey)
         outState.putInt("groupCategory", groupCategory); outState.putLong("replacement", replacementSource ?: -1L)
         outState.putLong("localReplacement", localReplacementSource ?: -1L)
+        outState.putBoolean("webDavStorageGrantPending", webDavStorageGrantPending)
         outState.putFloat("recordAngle", record?.recordAngle ?: preservedAngle)
         outState.putFloat("cassetteAngle", cassette?.reelAngle ?: preservedCassetteAngle)
         outState.putLong("cassetteTrackId", cassetteTrackId ?: -1L)
@@ -1245,7 +1248,10 @@ class MainActivity : Activity() {
     private fun afterStorageGranted() {
         val action = pendingStorageAction
         pendingStorageAction = null
+        val webDavPending = webDavStorageGrantPending
+        webDavStorageGrantPending = false
         if (action != null) action()
+        else if (webDavPending) toast("WebDAV 下载目录选择已中断，请重新选择")
         else {
             repository.refreshSourceAvailability()
             showLocalDirectoryPicker()
@@ -1264,10 +1270,52 @@ class MainActivity : Activity() {
 
     private fun chooseWebDavFolder(onPicked: (WebDavDestination?) -> Unit) {
         webdavDestinationCallback = onPicked
-        val dialog = showDialog(
+        val labels = arrayOf(
+            "应用下载目录（无需存储权限）",
+            "本机 / U盘（内置浏览器）",
+            "系统文件夹选择器",
+        )
+        lateinit var dialog: AlertDialog
+        dialog = showDialog(
             dialogBuilder("选择下载文件夹")
-                .setMessage("文件会直接下载到这个本地文件夹，并保持服务器上的子文件夹结构。\n\n音频下载完成后由本地扫描加入曲库，其他文件只保存在文件夹中。")
-                .setNegativeButton("取消", null).setNeutralButton("系统选择器", null).setPositiveButton("本机 / U盘", null)
+                .setItems(labels) { _, which ->
+                    dialog.dismiss()
+                    when (which) {
+                        0 -> useWebDavAppDirectory()
+                        1 -> pickWebDavFilePath()
+                        else -> pickWebDavTree()
+                    }
+                }
+                .setNegativeButton("取消", null)
+        )
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            webdavDestinationCallback = null
+            dialog.dismiss()
+        }
+        dialog.setOnCancelListener { webdavDestinationCallback = null }
+    }
+
+    /** App-owned download folder under Android/media/<package>; works without any storage permission. */
+    private fun useWebDavAppDirectory(message: String? = null) {
+        val callback = webdavDestinationCallback
+        webdavDestinationCallback = null
+        if (callback == null) return
+        val folder = LocalStorageAccess.appDownloadDirectory(this)
+        if (folder == null) {
+            toast("无法创建应用下载目录，请检查存储空间后重试")
+            return
+        }
+        if (!message.isNullOrBlank()) toast(message)
+        callback(WebDavDestination(Uri.fromFile(folder).toString(), folder.absolutePath))
+    }
+
+    private fun showWebDavAppDirectoryOffer(message: String) {
+        val folder = LocalStorageAccess.appDownloadDirectory(this)
+        val dialog = showDialog(
+            dialogBuilder("使用应用下载目录")
+                .setMessage("$message\n\n应用下载目录无需存储权限：\n${folder?.absolutePath ?: "应用私有目录"}")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("使用应用下载目录", null)
         )
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             webdavDestinationCallback = null
@@ -1275,27 +1323,46 @@ class MainActivity : Activity() {
         }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             dialog.dismiss()
-            pickWebDavFilePath()
+            useWebDavAppDirectory()
+        }
+        dialog.setOnCancelListener { webdavDestinationCallback = null }
+    }
+
+    private fun showWebDavLocalAccessDialog() {
+        val folder = LocalStorageAccess.appDownloadDirectory(this)
+        val dialog = showDialog(
+            dialogBuilder("选择本机 / U盘文件夹")
+                .setMessage("写入内置存储或 U 盘中的文件夹需要开启“所有文件访问”权限。\n\n如果车机没有系统文件夹选择器或无法开启该权限，可使用应用下载目录（无需存储权限）：\n${folder?.absolutePath ?: "应用私有目录"}")
+                .setNegativeButton("取消", null)
+                .setNeutralButton("应用下载目录", null)
+                .setPositiveButton("授权完整访问", null)
+        )
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            webdavDestinationCallback = null
+            dialog.dismiss()
         }
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
             dialog.dismiss()
-            pickWebDavTree()
+            useWebDavAppDirectory()
         }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            dialog.dismiss()
+            webDavStorageGrantPending = true
+            pendingStorageAction = {
+                if (LocalStorageAccess.hasFullAccess(this)) startWebDavFilePicker()
+                else showWebDavAppDirectoryOffer("未获得完整存储访问权限，无法写入内置存储或 U 盘文件夹。")
+            }
+            requestFullStorageAccess()
+        }
+        dialog.setOnCancelListener { webdavDestinationCallback = null }
     }
 
     private fun pickWebDavFilePath() {
-        if (!LocalStorageAccess.hasFullAccess(this)) {
-            pendingStorageAction = {
-                if (LocalStorageAccess.hasFullAccess(this)) startWebDavFilePicker()
-                else {
-                    webdavDestinationCallback = null
-                    toast("写入本机文件夹需要完整存储访问；也可以使用“系统选择器”选择文件夹")
-                }
-            }
-            showLocalStoragePermission()
+        if (LocalStorageAccess.hasFullAccess(this)) {
+            startWebDavFilePicker()
             return
         }
-        startWebDavFilePicker()
+        showWebDavLocalAccessDialog()
     }
 
     private fun startWebDavFilePicker() {
@@ -1304,8 +1371,7 @@ class MainActivity : Activity() {
             ?: android.os.Environment.getExternalStorageDirectory()
         localPicker?.dismiss()
         localPicker = LocalDirectoryPicker(this, theme, scale, {
-            pendingStorageAction = { startWebDavFilePicker() }
-            showLocalStoragePermission()
+            showWebDavLocalAccessDialog()
         }) { directory ->
             val callback = webdavDestinationCallback
             webdavDestinationCallback = null
@@ -1325,9 +1391,14 @@ class MainActivity : Activity() {
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
         }
-        runCatching { startActivityForResult(intent, 404) }.onFailure {
+        try {
+            startActivityForResult(intent, 404)
+        } catch (_: android.content.ActivityNotFoundException) {
+            // Car head units often ship without DocumentsUI; use the permission-free app folder.
+            useWebDavAppDirectory("此车机没有系统文件夹选择器，已改用应用下载目录（无需存储权限）")
+        } catch (e: Exception) {
             webdavDestinationCallback = null
-            toast("此设备没有系统文件夹选择器，请使用“本机 / U盘”")
+            toast("无法打开系统文件夹选择器：${e.message ?: "请改用应用下载目录"}")
         }
     }
 
@@ -1352,8 +1423,11 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode != 403) return
-        if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this)) afterStorageGranted()
-        else {
+        if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this) || pendingStorageAction != null) afterStorageGranted()
+        else if (webDavStorageGrantPending) {
+            webDavStorageGrantPending = false
+            toast("WebDAV 下载目录选择已中断，请重新选择")
+        } else {
             pendingStorageAction = null
             toast("未获得音乐读取权限，可在来源页再次授权")
         }
@@ -1362,8 +1436,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 402) {
-            if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this)) {
+            if (LocalStorageAccess.hasFullAccess(this) || LocalStorageAccess.hasAudioReadAccess(this) || pendingStorageAction != null) {
                 afterStorageGranted()
+            } else if (webDavStorageGrantPending) {
+                webDavStorageGrantPending = false
+                toast("WebDAV 下载目录选择已中断，请重新选择")
             } else {
                 pendingStorageAction = null
                 toast("尚未允许存储访问，可使用“浏览本机 / U盘”再次授权")

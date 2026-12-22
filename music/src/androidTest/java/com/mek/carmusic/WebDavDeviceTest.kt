@@ -137,6 +137,33 @@ class WebDavDeviceTest {
         assertEquals("old", File(destination, "hello.txt").readText())
     }
 
+    @Test fun appOwnedMediaDirectoryIsWritableAndIndexedWithoutSystemPicker() {
+        val appFolder = LocalStorageAccess.appDownloadDirectory(app) ?: error("app download directory unavailable")
+        val mediaRoot = app.externalMediaDirs.filterNotNull().firstOrNull()?.canonicalFile
+            ?: error("app Android/media directory unavailable")
+        assertEquals(mediaRoot, appFolder.parentFile)
+        assertTrue(appFolder.isDirectory)
+        assertTrue("app download folder must be writable without storage permission",
+            LocalFolderAccess.probeWritable(app, Uri.fromFile(appFolder).toString()).isSuccess)
+
+        val sourceFolder = File(mediaRoot, "webdav-media-${System.nanoTime()}").apply { assertTrue(mkdirs()) }
+        try {
+            val file = File(sourceFolder, "app-media.wav")
+            file.writeBytes(wavBytes())
+            assertTrue(LocalFolderAccess.probeWritable(app, Uri.fromFile(sourceFolder).toString()).isSuccess)
+            val source = repository.addFileSource(sourceFolder)
+            repository.scanSource(source)
+            await("audio in app-owned Android/media folder should be indexed") {
+                repository.snapshot().tracks.any { it.fileName == "app-media.wav" }
+            }
+        } finally {
+            repository.snapshot().sources.filter {
+                it.treeUri == Uri.fromFile(sourceFolder).toString() || it.treeUri == Uri.fromFile(sourceFolder.canonicalFile).toString()
+            }.forEach { repository.removeSource(it.id) }
+            sourceFolder.deleteRecursively()
+        }
+    }
+
     private fun wavBytes(): ByteArray {
         val samples = 4000
         val dataSize = samples * 2
